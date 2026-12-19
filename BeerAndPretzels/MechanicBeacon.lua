@@ -42,9 +42,10 @@ local defaults = {
     -- settings window
     settingsTab = "alerts", settingsScale = 1, settingsTextScale = 100, uiPalette = "tavern", uiCardOpacity = 96,
     watermarkEnabled = true, watermarkOpacity = 24, alertWidth = 440, alertHeight = 100, visualReadabilityMigration = false,
+    autoCombatLog = false, raidPlanAutoStart = false, raidMarkBarVisible = true,
 }
 
-for _, key in ipairs({ "learned", "mutedInstances", "knownInstances", "raidRoute", "lootHistory", "journalLoot", "rollHistory" }) do
+for _, key in ipairs({ "learned", "mutedInstances", "knownInstances", "raidRoute", "raidPlans", "lootHistory", "journalLoot", "rollHistory" }) do
     if type(MechanicBeaconDB[key]) ~= "table" then MechanicBeaconDB[key] = {} end
 end
 for key, value in pairs(defaults) do
@@ -854,10 +855,41 @@ local function learnedScheduleCount()
     return count
 end
 
+local lastAutoLogAttempt = -100
+addonData.tryAutoEnableCombatLog = function()
+    if not MechanicBeaconDB.autoCombatLog then return end
+    local inside, instanceType = IsInInstance()
+    if not inside or (instanceType ~= "party" and instanceType ~= "raid") then return end
+    local now = GetTime()
+    if now - lastAutoLogAttempt < 12 then return end
+    lastAutoLogAttempt = now
+    local loggingState
+    if C_ChatInfo and type(C_ChatInfo.IsLoggingCombat) == "function" then
+        local ok, enabled = pcall(C_ChatInfo.IsLoggingCombat)
+        if ok then loggingState = enabled end
+    end
+    if loggingState == true then
+        if addonData.autoLogStatusText then addonData.autoLogStatusText:SetText("Combat logging is already enabled.") end
+        return
+    end
+    if type(LoggingCombat) ~= "function" then
+        if addonData.autoLogStatusText then addonData.autoLogStatusText:SetText("This client exposes no logging API. Type /combatlog before a fight.") end
+        return
+    end
+    local ok, enabled = pcall(LoggingCombat, true)
+    if ok and enabled == true then
+        if addonData.autoLogStatusText then addonData.autoLogStatusText:SetText("Combat logging enabled for this session.") end
+        alert("Combat logging enabled")
+    elseif addonData.autoLogStatusText then
+        addonData.autoLogStatusText:SetText("Logging status unavailable or rate-limited. Wait 10 seconds, then use /combatlog.")
+    end
+end
+
 ----------------------------------------------------------------------
 -- Events
 ----------------------------------------------------------------------
 addon:RegisterEvent("PLAYER_ENTERING_WORLD")
+addon:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 
 addon:RegisterEvent("ENCOUNTER_START")
 addon:RegisterEvent("ENCOUNTER_END")
@@ -1244,6 +1276,9 @@ end
 addon:SetScript("OnEvent", function(_, event, ...)
     if event == "PLAYER_ENTERING_WORLD" then
         currentContentName()
+        addonData.tryAutoEnableCombatLog()
+    elseif event == "ZONE_CHANGED_NEW_AREA" then
+        addonData.tryAutoEnableCombatLog()
     elseif event == "ITEM_DATA_LOAD_RESULT" or event == "GET_ITEM_INFO_RECEIVED" then
         local itemID, success = ...
         if isReadableValue(itemID) and addonData.journalItemRequests and addonData.journalItemRequests[itemID] and isReadableValue(success) and success and type(addonData.refreshLootView) == "function" then
@@ -1256,6 +1291,9 @@ addon:SetScript("OnEvent", function(_, event, ...)
         addonData.activeLootEncounterID = isReadableValue(encounterID) and encounterID or nil
         addonData.activeLootItemsThisPull = {}
         resetEncounterState()
+        if MechanicBeaconDB.raidPlanAutoStart and addonData.startRaidPlanSchedule then
+            addonData.startRaidPlanSchedule(bossProfileForSender(encounterName) or encounterName)
+        end
         if MechanicBeaconDB.bossTargetAlerts then
             for index = 1, 5 do addonData.alertForBossTarget("boss" .. index) end
         end
@@ -2611,6 +2649,433 @@ notesReminder:SetPoint("TOPLEFT", 24, -564)
 notesReminder:SetText("Readable boss cast starts are saved locally for future reference. Timing estimates need repeated observations and can be wrong; no combat-log access or mechanics are inferred.")
 notesOptions:SetScript("OnShow", function() refreshLearnedNotebook() end)
 
+-- Raid planning tools: local schedules, assignments, readiness, and manual raid controls.
+local raidPlanOptions = CreateFrame("Frame")
+raidPlanOptions.name = "Beer And Pretzels: Raid Plan"
+raidPlanOptions:SetSize(620, 640)
+local raidPlanTitle = raidPlanOptions:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+raidPlanTitle:SetPoint("TOPLEFT", 20, -18)
+raidPlanTitle:SetText("RAID PLAN & READINESS")
+raidPlanTitle:SetTextColor(1, 0.72, 0.34)
+raidPlanOptions.titleText = raidPlanTitle
+local raidPlanIntro = raidPlanOptions:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+raidPlanIntro:SetPoint("TOPLEFT", raidPlanTitle, "BOTTOMLEFT", 0, -6)
+raidPlanIntro:SetWidth(570)
+raidPlanIntro:SetWordWrap(true)
+raidPlanIntro:SetText("Plan cooldown rotations and assignments per boss. Timers are local reminders; abilities, dispels, and interrupts are never cast or assigned automatically.")
+local raidPlanScroll = CreateFrame("ScrollFrame", nil, raidPlanOptions, "UIPanelScrollFrameTemplate")
+raidPlanScroll:SetPoint("TOPLEFT", 14, -70)
+raidPlanScroll:SetPoint("BOTTOMRIGHT", -28, 12)
+raidPlanScroll:EnableMouseWheel(true)
+local raidPlanChild = CreateFrame("Frame", nil, raidPlanScroll)
+raidPlanChild:SetSize(560, 770)
+raidPlanScroll:SetScrollChild(raidPlanChild)
+raidPlanScroll:SetScript("OnMouseWheel", function(self, delta)
+    local maximum = self:GetVerticalScrollRange() or 0
+    self:SetVerticalScroll(math.max(0, math.min(maximum, (self:GetVerticalScroll() or 0) - delta * 32)))
+end)
+
+local function addPlanMultiLine(parent, x, y, width, height, value)
+    local scroll = CreateFrame("ScrollFrame", nil, parent, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", x, y)
+    scroll:SetSize(width, height)
+    scroll:EnableMouseWheel(true)
+    local edit = CreateFrame("EditBox", nil, scroll)
+    edit:SetMultiLine(true)
+    edit:SetAutoFocus(false)
+    edit:SetFontObject(GameFontHighlightSmall)
+    edit:SetWidth(width - 22)
+    edit:SetHeight(height)
+    edit:SetMaxLetters(3000)
+    edit:SetTextInsets(8, 6, 6, 6)
+    edit:SetText(value or "")
+    edit:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    edit:SetScript("OnTextChanged", function(self)
+        local lineCount = 1
+        for _ in (self:GetText() or ""):gmatch("\n") do lineCount = lineCount + 1 end
+        self:SetHeight(math.max(height, lineCount * 18 + 14))
+    end)
+    scroll:SetScrollChild(edit)
+    return edit
+end
+local function makeRaidPlanRecord(bossName)
+    local plans = ensureSavedTable("raidPlans")
+    if type(plans[bossName]) ~= "table" then plans[bossName] = {} end
+    local plan = plans[bossName]
+    if type(plan.schedule) ~= "string" then plan.schedule = "" end
+    if type(plan.assignments) ~= "string" then plan.assignments = "" end
+    if type(plan.notes) ~= "string" then plan.notes = "" end
+    return plan
+end
+local planBoss = MechanicBeaconDB.raidPlanBoss
+if type(planBoss) ~= "string" or not addonData.raidProfiles[planBoss] then planBoss = selectedBoss end
+local planScheduleBox, planAssignmentsBox, planNotesBox
+local planScheduleStatus, readinessStatus, autoLogStatus
+local function saveRaidPlanEditors()
+    if not planBoss or not planScheduleBox then return end
+    local plan = makeRaidPlanRecord(planBoss)
+    plan.schedule = planScheduleBox:GetText() or ""
+    plan.assignments = planAssignmentsBox:GetText() or ""
+    plan.notes = planNotesBox:GetText() or ""
+    MechanicBeaconDB.raidPlanBoss = planBoss
+end
+local function loadRaidPlanEditors(bossName)
+    planBoss = bossName
+    MechanicBeaconDB.raidPlanBoss = bossName
+    local plan = makeRaidPlanRecord(bossName)
+    planScheduleBox:SetText(plan.schedule)
+    planAssignmentsBox:SetText(plan.assignments)
+    planNotesBox:SetText(plan.notes)
+    if planScheduleStatus then planScheduleStatus:SetText("Saved plan: " .. bossName) end
+end
+
+local schedulePanel = makeSettingsCard(raidPlanChild, "COOLDOWN ROTATION & REMINDERS", 8, -2, 270, 322)
+local planBossChoices = {}
+for _, choice in ipairs(bossChoices) do table.insert(planBossChoices, { choice[1], choice[2], choice[3] }) end
+addChoice(schedulePanel, "Encounter plan", 12, -30, planBossChoices, function() return planBoss end, function(value)
+    saveRaidPlanEditors()
+    loadRaidPlanEditors(value)
+end, 225, true)
+local scheduleHint = schedulePanel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+scheduleHint:SetPoint("TOPLEFT", 16, -74)
+scheduleHint:SetWidth(232)
+scheduleHint:SetWordWrap(true)
+scheduleHint:SetText("One reminder per line: MM:SS | player | cooldown or mechanic. Time starts when you start the schedule.")
+planScheduleBox = addPlanMultiLine(schedulePanel, 12, -120, 244, 112, "")
+local scheduleStartButton = CreateFrame("Button", nil, schedulePanel, "UIPanelButtonTemplate")
+scheduleStartButton:SetSize(112, 26)
+scheduleStartButton:SetPoint("TOPLEFT", 14, -244)
+scheduleStartButton:SetText("Start schedule")
+local scheduleStopButton = CreateFrame("Button", nil, schedulePanel, "UIPanelButtonTemplate")
+scheduleStopButton:SetSize(98, 26)
+scheduleStopButton:SetPoint("LEFT", scheduleStartButton, "RIGHT", 8, 0)
+scheduleStopButton:SetText("Stop / reset")
+planScheduleStatus = schedulePanel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+planScheduleStatus:SetPoint("TOPLEFT", 16, -278)
+planScheduleStatus:SetWidth(236)
+planScheduleStatus:SetWordWrap(true)
+
+local assignmentPanel = makeSettingsCard(raidPlanChild, "DISPEL & INTERRUPT ASSIGNMENTS", 8, -334, 270, 206)
+local assignmentHint = assignmentPanel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+assignmentHint:SetPoint("TOPLEFT", 16, -38)
+assignmentHint:SetWidth(232)
+assignmentHint:SetWordWrap(true)
+assignmentHint:SetText("Write one plan per line, e.g. Frost Nova | Dispel: Alex | Interrupt: Sam. These are notes, not live assignment detection.")
+planAssignmentsBox = addPlanMultiLine(assignmentPanel, 12, -78, 244, 112, "")
+
+local customNotesPanel = makeSettingsCard(raidPlanChild, "BOSS NOTES & CUSTOM WARNINGS", 8, -552, 270, 190)
+local planNotesHint = customNotesPanel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+planNotesHint:SetPoint("TOPLEFT", 16, -38)
+planNotesHint:SetWidth(232)
+planNotesHint:SetText("Save a local note for this encounter, then show it on the alert panel when needed.")
+planNotesBox = addPlanMultiLine(customNotesPanel, 12, -70, 244, 78, "")
+local showPlanNoteButton = CreateFrame("Button", nil, customNotesPanel, "UIPanelButtonTemplate")
+showPlanNoteButton:SetSize(154, 24)
+showPlanNoteButton:SetPoint("BOTTOMLEFT", 14, 10)
+showPlanNoteButton:SetText("Show saved note")
+showPlanNoteButton:SetScript("OnClick", function()
+    saveRaidPlanEditors()
+    local note = makeRaidPlanRecord(planBoss).notes
+    if note ~= "" then alert(note) else alert("No custom note saved for " .. planBoss) end
+end)
+
+local readinessPanel = makeSettingsCard(raidPlanChild, "BUFF & COOLDOWN READINESS", 290, -2, 270, 266)
+local buffNamesLabel = readinessPanel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+buffNamesLabel:SetPoint("TOPLEFT", 14, -38)
+buffNamesLabel:SetText("Expected player buffs (separate with commas or semicolons)")
+local buffNamesBox = CreateFrame("EditBox", nil, readinessPanel, "InputBoxTemplate")
+buffNamesBox:SetSize(236, 24)
+buffNamesBox:SetPoint("TOPLEFT", 16, -54)
+buffNamesBox:SetAutoFocus(false)
+buffNamesBox:SetMaxLetters(500)
+buffNamesBox:SetText(MechanicBeaconDB.raidPlanBuffNames or "")
+buffNamesBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+local cooldownNamesLabel = readinessPanel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+cooldownNamesLabel:SetPoint("TOPLEFT", 14, -88)
+cooldownNamesLabel:SetText("Your cooldown spells (name or spell ID, comma separated)")
+local cooldownNamesBox = CreateFrame("EditBox", nil, readinessPanel, "InputBoxTemplate")
+cooldownNamesBox:SetSize(236, 24)
+cooldownNamesBox:SetPoint("TOPLEFT", 16, -104)
+cooldownNamesBox:SetAutoFocus(false)
+cooldownNamesBox:SetMaxLetters(500)
+cooldownNamesBox:SetText(MechanicBeaconDB.raidPlanCooldownNames or "")
+cooldownNamesBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+local function splitPlanNames(value)
+    local names = {}
+    for name in tostring(value or ""):gmatch("[^,;\r\n]+") do
+        name = name:gsub("^%s+", ""):gsub("%s+$", "")
+        if name ~= "" then table.insert(names, name) end
+    end
+    return names
+end
+local function normalizePlanName(value)
+    return tostring(value or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+end
+local function readPlayerBuffNames()
+    local found = {}
+    if C_UnitAuras and type(C_UnitAuras.GetBuffDataByIndex) == "function" then
+        for index = 1, 40 do
+            local ok, aura = pcall(C_UnitAuras.GetBuffDataByIndex, "player", index)
+            if not ok or not aura then break end
+            local name = aura.name
+            if isReadableString(name) then found[normalizePlanName(name)] = true end
+        end
+    elseif type(UnitBuff) == "function" then
+        for index = 1, 40 do
+            local ok, name = pcall(UnitBuff, "player", index)
+            if not ok or not isReadableString(name) then break end
+            found[normalizePlanName(name)] = true
+        end
+    end
+    return found
+end
+local function getCooldownState(spellName)
+    local spellKey = tonumber(spellName) or spellName
+    if C_Spell and type(C_Spell.GetSpellCooldown) == "function" then
+        local ok, info = pcall(C_Spell.GetSpellCooldown, spellKey)
+        if ok and type(info) == "table" then
+            local startTime, duration = tonumber(info.startTime), tonumber(info.duration)
+            if startTime and duration then
+                if duration <= 0 or startTime <= 0 or startTime + duration <= GetTime() then return "ready" end
+                return "cooling", math.max(0, math.ceil(startTime + duration - GetTime()))
+            end
+        end
+    elseif type(GetSpellCooldown) == "function" then
+        local ok, startTime, duration, enabled = pcall(GetSpellCooldown, spellKey)
+        if ok and tonumber(startTime) and tonumber(duration) then
+            if enabled == 0 then return "active" end
+            if duration <= 0 or startTime <= 0 or startTime + duration <= GetTime() then return "ready" end
+            return "cooling", math.max(0, math.ceil(startTime + duration - GetTime()))
+        end
+    end
+    return "unknown"
+end
+local checkReadinessButton = CreateFrame("Button", nil, readinessPanel, "UIPanelButtonTemplate")
+checkReadinessButton:SetSize(154, 26)
+checkReadinessButton:SetPoint("TOPLEFT", 14, -136)
+checkReadinessButton:SetText("Check readiness")
+readinessStatus = readinessPanel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+readinessStatus:SetPoint("TOPLEFT", 16, -170)
+readinessStatus:SetWidth(236)
+readinessStatus:SetHeight(78)
+readinessStatus:SetWordWrap(true)
+checkReadinessButton:SetScript("OnClick", function()
+    MechanicBeaconDB.raidPlanBuffNames = buffNamesBox:GetText() or ""
+    MechanicBeaconDB.raidPlanCooldownNames = cooldownNamesBox:GetText() or ""
+    local activeBuffs = readPlayerBuffNames()
+    local expectedBuffs, missingBuffs = splitPlanNames(MechanicBeaconDB.raidPlanBuffNames), {}
+    for _, name in ipairs(expectedBuffs) do
+        if not activeBuffs[normalizePlanName(name)] then table.insert(missingBuffs, name) end
+    end
+    local cooldownNames, ready, cooling, unknown = splitPlanNames(MechanicBeaconDB.raidPlanCooldownNames), {}, {}, {}
+    for _, spell in ipairs(cooldownNames) do
+        local state, remaining = getCooldownState(spell)
+        if state == "ready" then table.insert(ready, spell)
+        elseif state == "cooling" then table.insert(cooling, spell .. " (" .. remaining .. "s)")
+        elseif state == "active" then table.insert(cooling, spell .. " (active)")
+        else table.insert(unknown, spell) end
+    end
+    local lines = { "Buffs: " .. (#expectedBuffs - #missingBuffs) .. "/" .. #expectedBuffs .. " present." }
+    if #missingBuffs > 0 then table.insert(lines, "Missing: " .. table.concat(missingBuffs, ", ")) end
+    if #cooldownNames > 0 then table.insert(lines, "Cooldowns: " .. #ready .. "/" .. #cooldownNames .. " ready.") end
+    if #cooling > 0 then table.insert(lines, "On cooldown: " .. table.concat(cooling, ", ")) end
+    if #unknown > 0 then table.insert(lines, "Not found: " .. table.concat(unknown, ", ")) end
+    if #expectedBuffs == 0 and #cooldownNames == 0 then table.insert(lines, "Add buff and spell names above to build your checklist.") end
+    readinessStatus:SetText(table.concat(lines, "\n"))
+end)
+
+local raidToolsPanel = makeSettingsCard(raidPlanChild, "GROUP TOOLS & COMBAT LOG", 290, -278, 270, 264)
+local inviteHint = raidToolsPanel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+inviteHint:SetPoint("TOPLEFT", 16, -38)
+inviteHint:SetWidth(236)
+inviteHint:SetText("Invite one player by name. The invite is sent only when you click the button.")
+local inviteNameBox = CreateFrame("EditBox", nil, raidToolsPanel, "InputBoxTemplate")
+inviteNameBox:SetSize(150, 24)
+inviteNameBox:SetPoint("TOPLEFT", 16, -68)
+inviteNameBox:SetAutoFocus(false)
+inviteNameBox:SetMaxLetters(64)
+inviteNameBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+local inviteButton = CreateFrame("Button", nil, raidToolsPanel, "UIPanelButtonTemplate")
+inviteButton:SetSize(76, 24)
+inviteButton:SetPoint("LEFT", inviteNameBox, "RIGHT", 8, 0)
+inviteButton:SetText("Invite")
+local inviteStatus = raidToolsPanel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+inviteStatus:SetPoint("TOPLEFT", 16, -98)
+inviteStatus:SetWidth(236)
+inviteStatus:SetWordWrap(true)
+inviteButton:SetScript("OnClick", function()
+    local name = (inviteNameBox:GetText() or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if name == "" or not name:match("^[%w%-]+$") then
+        inviteStatus:SetText("Enter one character name (letters, numbers, or hyphens).")
+        return
+    end
+    local invite = (C_PartyInfo and C_PartyInfo.InviteUnit) or InviteUnit
+    if type(invite) ~= "function" then inviteStatus:SetText("This client does not expose an invite API."); return end
+    local ok = pcall(invite, name)
+    inviteStatus:SetText(ok and ("Invite requested for " .. name .. ".") or "Invite failed. Check group permissions and the name.")
+end)
+local autoLogCheck = addCheckbox(raidToolsPanel, "Enable combat logging when entering an instance", 10, -136, "autoCombatLog", function(enabled)
+    if enabled then addonData.tryAutoEnableCombatLog() end
+end)
+autoLogCheck:SetHitRectInsets(0, -10, 0, 0)
+autoLogStatus = raidToolsPanel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+addonData.autoLogStatusText = autoLogStatus
+autoLogStatus:SetPoint("TOPLEFT", 16, -174)
+autoLogStatus:SetWidth(236)
+autoLogStatus:SetWordWrap(true)
+autoLogStatus:SetText("Off by default. When enabled, logging starts only on instance entry; it is never uploaded.")
+
+local markerOptionsPanel = makeSettingsCard(raidPlanChild, "RAID MARKER BAR", 290, -550, 270, 192)
+addCheckbox(markerOptionsPanel, "Show the floating marker bar", 10, -36, "raidMarkBarVisible", function(show)
+    MechanicBeaconDB.raidMarkBarVisible = show and true or false
+    if InCombatLockdown and InCombatLockdown() then
+        if readinessStatus then readinessStatus:SetText("Marker bar visibility will update when combat ends.") end
+    elseif addonData.raidMarkBar then
+        if show then addonData.raidMarkBar:Show() else addonData.raidMarkBar:Hide() end
+    end
+end)
+local markerHelp = markerOptionsPanel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+markerHelp:SetPoint("TOPLEFT", 16, -66)
+markerHelp:SetWidth(236)
+markerHelp:SetWordWrap(true)
+markerHelp:SetText("Click a marker to apply it to your current target. Skull is a quick trash marker. The game may require raid-leader or assistant rights.")
+local markerHelp2 = markerOptionsPanel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+markerHelp2:SetPoint("TOPLEFT", 16, -120)
+markerHelp2:SetWidth(236)
+markerHelp2:SetWordWrap(true)
+markerHelp2:SetText("Each marker is click-to-mark. No target is marked automatically.")
+
+local raidMarkBar = CreateFrame("Frame", "BeerAndPretzelsRaidMarkBar", UIParent, "BackdropTemplate")
+addonData.raidMarkBar = raidMarkBar
+raidMarkBar:SetSize(496, 54)
+raidMarkBar:SetPoint("TOP", UIParent, "TOP", tonumber(MechanicBeaconDB.raidMarkBarX) or 0, tonumber(MechanicBeaconDB.raidMarkBarY) or -170)
+raidMarkBar:SetClampedToScreen(true)
+raidMarkBar:SetMovable(true)
+raidMarkBar:RegisterForDrag("LeftButton")
+raidMarkBar:EnableMouse(true)
+raidMarkBar:SetBackdrop(tooltipBackdrop(8))
+raidMarkBar:SetBackdropColor(0.02, 0.025, 0.04, 0.94)
+raidMarkBar:SetBackdropBorderColor(0.68, 0.38, 0.14, 1)
+raidMarkBar:SetScript("OnDragStart", function(self) self:StartMoving() end)
+raidMarkBar:SetScript("OnDragStop", function(self)
+    self:StopMovingOrSizing()
+    local _, _, _, x, y = self:GetPoint()
+    MechanicBeaconDB.raidMarkBarX, MechanicBeaconDB.raidMarkBarY = x, y
+end)
+local markLabels = { "STAR", "CIRCLE", "DIAMOND", "TRIANGLE", "MOON", "SQUARE", "CROSS", "SKULL" }
+for index, label in ipairs(markLabels) do
+    local markerLabel = label
+    local markButton = CreateFrame("Button", nil, raidMarkBar, "SecureActionButtonTemplate,UIPanelButtonTemplate")
+    markButton:SetSize(40, 34)
+    markButton:SetPoint("LEFT", raidMarkBar, "LEFT", 8 + (index - 1) * 42, 0)
+    markButton:SetText(tostring(index))
+    markButton:SetAttribute("type", "raidtarget")
+    markButton:SetAttribute("unit", "target")
+    markButton:SetAttribute("marker", index)
+    markButton:SetAttribute("action", "set")
+    markButton:RegisterForClicks("AnyUp")
+    markButton:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("Mark current target: " .. markerLabel)
+        GameTooltip:Show()
+    end)
+    markButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+end
+local readyCheckButton = CreateFrame("Button", nil, raidMarkBar, "SecureActionButtonTemplate,UIPanelButtonTemplate")
+readyCheckButton:SetSize(132, 34)
+readyCheckButton:SetPoint("LEFT", raidMarkBar, "LEFT", 350, 0)
+readyCheckButton:SetText("Ready check")
+readyCheckButton:SetAttribute("type", "macro")
+readyCheckButton:SetAttribute("macrotext", "/readycheck")
+readyCheckButton:RegisterForClicks("AnyUp")
+readyCheckButton:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText("Send the game's standard group ready check")
+    GameTooltip:Show()
+end)
+readyCheckButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+if MechanicBeaconDB.raidMarkBarVisible == nil then MechanicBeaconDB.raidMarkBarVisible = true end
+if MechanicBeaconDB.raidMarkBarVisible then raidMarkBar:Show() else raidMarkBar:Hide() end
+
+local markBarVisibility = CreateFrame("Frame")
+markBarVisibility:RegisterEvent("PLAYER_REGEN_ENABLED")
+markBarVisibility:SetScript("OnEvent", function()
+    if MechanicBeaconDB.raidMarkBarVisible then raidMarkBar:Show() else raidMarkBar:Hide() end
+end)
+local function parsePlanTime(value)
+    local minutes, seconds = tostring(value or ""):match("^(%d+):(%d%d)$")
+    if minutes and seconds then return tonumber(minutes) * 60 + tonumber(seconds) end
+    local hours, mins, secs = tostring(value or ""):match("^(%d+):(%d%d):(%d%d)$")
+    if hours and mins and secs then return tonumber(hours) * 3600 + tonumber(mins) * 60 + tonumber(secs) end
+    return tonumber(value)
+end
+local function parseRaidPlanSchedule(text)
+    local items = {}
+    for line in tostring(text or ""):gmatch("[^\r\n]+") do
+        local stamp, player, action = line:match("^%s*(.-)%s*|%s*(.-)%s*|%s*(.-)%s*$")
+        local at = parsePlanTime(stamp)
+        if at and at >= 0 and isReadableString(action) then
+            table.insert(items, { at = at, player = player or "", action = action })
+        end
+    end
+    table.sort(items, function(a, b) return a.at < b.at end)
+    return items
+end
+local planTimerStart, planTimerItems, planTimerIndex
+local planTimerFrame = CreateFrame("Frame")
+planTimerFrame:SetScript("OnUpdate", function()
+    if not planTimerStart or not planTimerItems then return end
+    local item = planTimerItems[planTimerIndex]
+    if not item then planTimerStart = nil; return end
+    if GetTime() - planTimerStart < item.at then return end
+    local prefix = item.player ~= "" and (item.player .. " — ") or ""
+    alert("RAID PLAN: " .. prefix .. item.action)
+    planTimerIndex = planTimerIndex + 1
+    if not planTimerItems[planTimerIndex] then
+        planTimerStart = nil
+        if planScheduleStatus then planScheduleStatus:SetText("Schedule complete.") end
+    end
+end)
+local function startRaidPlanSchedule(bossName)
+    bossName = bossName or planBoss
+    local plan = makeRaidPlanRecord(bossName)
+    local items = parseRaidPlanSchedule(plan.schedule)
+    if #items == 0 then
+        if planScheduleStatus then planScheduleStatus:SetText("No valid schedule lines. Use MM:SS | player | cooldown or reminder.") end
+        return false
+    end
+    planTimerItems, planTimerIndex, planTimerStart = items, 1, GetTime()
+    if planScheduleStatus then planScheduleStatus:SetText("Running " .. #items .. " reminders for " .. bossName .. ".") end
+    alert("Raid plan timer started for " .. bossName)
+    return true
+end
+addonData.startRaidPlanSchedule = startRaidPlanSchedule
+scheduleStartButton:SetScript("OnClick", function() saveRaidPlanEditors(); startRaidPlanSchedule(planBoss) end)
+scheduleStopButton:SetScript("OnClick", function()
+    planTimerStart, planTimerItems, planTimerIndex = nil, nil, nil
+    if planScheduleStatus then planScheduleStatus:SetText("Schedule stopped.") end
+end)
+local autoStartPlanCheck = addCheckbox(schedulePanel, "Start this plan on encounter start", 10, -272, "raidPlanAutoStart")
+autoStartPlanCheck:SetHitRectInsets(0, -14, 0, 0)
+
+local inviteChanged = function(self)
+    local text = self:GetText() or ""
+    local clean = text:gsub("[^%w%-]", "")
+    if clean ~= text then
+        self:SetText(clean)
+        self:SetCursorPosition(#clean)
+    end
+end
+inviteNameBox:SetScript("OnTextChanged", inviteChanged)
+loadRaidPlanEditors(planBoss)
+
+local applyRaidPlanTheme = raidPlanOptions:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+applyRaidPlanTheme:SetPoint("BOTTOMLEFT", 18, 2)
+raidPlanOptions:SetScript("OnShow", function()
+    saveRaidPlanEditors()
+    planScheduleStatus:SetText("Saved plan: " .. planBoss)
+end)
+
 -- Dedicated consumables page keeps the recommendations readable and within the settings window.
 addonData.consumablesOptions = CreateFrame("Frame")
 addonData.consumablesOptions.name = "Beer And Pretzels: Consumables"
@@ -3387,6 +3852,7 @@ addonData.tabPages = {
     more = addonData.moreAlertsOptions,
     route = routeOptions,
     notes = notesOptions,
+    plan = raidPlanOptions,
     consumables = addonData.consumablesOptions,
     loot = lootOptions,
 }
@@ -3405,6 +3871,7 @@ for _, spec in ipairs({
     { key = "filters", text = "Filters", width = 54 },
     { key = "look", text = "Look", width = 52 },
     { key = "route", text = "Route", width = 54 },
+    { key = "plan", text = "Plan", width = 48 },
     { key = "notes", text = "Notes", width = 56 },
     { key = "consumables", text = "Cons.", width = 56 },
     { key = "loot", text = "Journal", width = 58 },
@@ -3529,7 +3996,7 @@ addonData.applySettingsPresentation = function()
 end
 options:SetScript("OnShow", function() addonData.applySettingsPresentation() end)
 addonData.applySettingsPresentation()
-for _, heading in ipairs({ title, alertTitle, visualTitle, controlsTitle, addonData.contentHeader, appearanceTitle, routeTitle, notesTitle, addonData.consumablesTitle, lootTitle, mediaTitle, customizeTitle }) do
+for _, heading in ipairs({ title, alertTitle, visualTitle, controlsTitle, addonData.contentHeader, appearanceTitle, routeTitle, raidPlanTitle, notesTitle, addonData.consumablesTitle, lootTitle, mediaTitle, customizeTitle }) do
     if heading then
         local palette = addonData.uiPalettes[MechanicBeaconDB.uiPalette] or addonData.uiPalettes.tavern
         heading:SetTextColor(palette.accent[1], palette.accent[2], palette.accent[3])
@@ -3557,6 +4024,8 @@ SlashCmdList.MECHANICBEACON = function(command)
         addonData.openSettingsTab("customize")
     elseif command == "route" then
         addonData.openSettingsTab("route")
+    elseif command == "plan" or command == "planner" then
+        addonData.openSettingsTab("plan")
     elseif command == "notes" then
         addonData.openSettingsTab("notes")
     elseif command == "consumables" or command == "consumes" then
@@ -3577,7 +4046,6 @@ SlashCmdList.MECHANICBEACON = function(command)
             alert("Use /mb pull [3-60] or /mb pull cancel")
         end
     else
-        alert("Beer And Pretzels — /mb options, /mb filters, /mb look, /mb customize, /mb route, /mb notes, /mb loot, /mb pull [3-60], /mb hide")
+        alert("Beer And Pretzels — /mb options, /mb filters, /mb look, /mb customize, /mb route, /mb plan, /mb notes, /mb loot, /mb pull [3-60], /mb hide")
     end
 end
-

@@ -1,8 +1,8 @@
-## Interface: 16001
+﻿## Interface: 16001
 ## Title: Beer And Pretzels
 ## Notes: Encounter alerts, dungeon journal loot tables, and roll sessions.
 ## Author: Pingu
-## Version: 2.8.21
+## Version: 2.8.22
 ## IconTexture: Interface\AddOns\BeerAndPretzels\RavenwatchIcon
 ## AddonCompartmentFunc: BeerAndPretzels_AddonCompartmentClick
 ## SavedVariables: MechanicBeaconDB
@@ -13,5 +13,4 @@ MechanicBeaconClassicRaidData.lua
 MechanicBeaconPortedData.lua
 MechanicBeaconDungeonData.lua
 MechanicBeacon.lua
-
 

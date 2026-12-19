@@ -1,5 +1,5 @@
-# Run this on your dev machine to package a release.
-# Usage: .\Publish-Update.ps1 -Version 1.1.0 -DownloadUrl "https://github.com/YOU/REPO/releases/download/v1.1.0/RaidAssist-1.1.0.zip" -Notes "What changed"
+﻿# Run this on your dev machine to package a release.
+# Usage: .\Publish-Update.ps1 -Version 1.0.2 -DownloadUrl "https://github.com/ProtPingu/Beer-N-Pretzels-/releases/download/v1.0.2/MechanicBeaconOverlay-1.0.2.zip" -Notes "What changed"
 param(
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)][string]$DownloadUrl,
@@ -26,4 +26,3 @@ $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
     ConvertTo-Json | Set-Content (Join-Path $here 'update.json') -Encoding UTF8
 Write-Host "Built $zip"
 Write-Host "Upload the zip to $DownloadUrl, then commit update.json."
-

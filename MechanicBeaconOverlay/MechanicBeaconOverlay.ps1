@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 # new script parses, backs up the current files, installs, and relaunches.
 # Any failure (offline, bad hash, bad zip) is ignored and the current version runs.
 # ---------------------------------------------------------------------------
-$AppVersion        = '1.0.1'
+$AppVersion        = '1.0.2'
 $UpdateManifestUrl = 'https://raw.githubusercontent.com/ProtPingu/Beer-N-Pretzels-/main/MechanicBeaconOverlay/update.json'
 $settingsDir       = Join-Path $env:APPDATA 'BeerAndPretzelsMechanicOverlay'
 $settingsFile      = Join-Path $settingsDir 'settings.json'
@@ -746,16 +746,36 @@ namespace MechanicBeaconOverlay {
             recentEvents.Enqueue(DateTime.Now.ToString("HH:mm:ss") + "  " + line);
             while (recentEvents.Count > 200) recentEvents.Dequeue();
         }
+        private string BuildFightSummaryText() {
+            TimeSpan elapsed = encounterActive ? DateTime.UtcNow - fightStarted : lastFightDuration;
+            string duration = ((int)elapsed.TotalHours).ToString("00") + elapsed.ToString(@"\:mm\:ss");
+            string character = detectedPlayer.Length > 0 ? detectedPlayer : "not set";
+            return "Mechanic Beacon Overlay - Encounter Summary" + Environment.NewLine +
+                "Date: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss zzz") + Environment.NewLine +
+                "Encounter: " + currentEncounter + Environment.NewLine +
+                "Duration: " + duration + (encounterActive ? " (in progress)" : "") + Environment.NewLine +
+                "Character filter: " + character + Environment.NewLine + Environment.NewLine +
+                "Damage events: " + fightDamageEvents.ToString("N0") + Environment.NewLine +
+                "Healing events: " + fightHealingEvents.ToString("N0") + Environment.NewLine +
+                "Interrupts: " + fightInterrupts.ToString("N0") + Environment.NewLine +
+                "Deaths: " + fightDeaths.ToString("N0") + Environment.NewLine +
+                "Personal debuffs: " + fightPersonalDebuffs.ToString("N0") + Environment.NewLine +
+                "Combat events this session: " + combatEventsRead.ToString("N0") + Environment.NewLine;
+        }
         private void ShowFightSummary() {
             TimeSpan elapsed = encounterActive ? DateTime.UtcNow - fightStarted : lastFightDuration;
-            Form f = new Form(); f.Text = "Encounter summary"; f.StartPosition = FormStartPosition.CenterParent; f.FormBorderStyle = FormBorderStyle.FixedDialog; f.MaximizeBox = false; f.MinimizeBox = false; f.ClientSize = new Size(470, 330); f.BackColor = Color.FromArgb(15, 21, 31); f.ForeColor = Color.FromArgb(231, 237, 245);
+            Form f = new Form(); f.Text = "Encounter summary"; f.StartPosition = FormStartPosition.CenterParent; f.FormBorderStyle = FormBorderStyle.FixedDialog; f.MaximizeBox = false; f.MinimizeBox = false; f.ClientSize = new Size(470, 370); f.BackColor = Color.FromArgb(15, 21, 31); f.ForeColor = Color.FromArgb(231, 237, 245);
             Label title = new Label(); title.Text = "Encounter summary"; title.Left = 22; title.Top = 18; title.Width = 420; title.Height = 34; title.Font = new Font("Segoe UI Semibold", 18, FontStyle.Bold); title.ForeColor = Color.FromArgb(246, 190, 94); f.Controls.Add(title);
             Label enc = new Label(); enc.Text = currentEncounter + "    :    " + elapsed.ToString(@"mm\:ss"); enc.Left = 24; enc.Top = 57; enc.Width = 420; enc.Height = 25; enc.Font = new Font("Segoe UI", 10, FontStyle.Regular); enc.ForeColor = Color.FromArgb(163, 179, 198); f.Controls.Add(enc);
             string[] labels = { "Damage events", "Healing events", "Interrupts", "Deaths", "Personal debuffs", "Combat events this session" };
             long[] values = { fightDamageEvents, fightHealingEvents, fightInterrupts, fightDeaths, fightPersonalDebuffs, combatEventsRead };
             for (int i = 0; i < labels.Length; i++) { int col = i % 3, row = i / 3; Panel card = new Panel(); card.Left = 22 + col * 142; card.Top = 96 + row * 75; card.Width = 132; card.Height = 62; card.BackColor = Color.FromArgb(27, 37, 51); f.Controls.Add(card); Label value = new Label(); value.Text = values[i].ToString("N0"); value.Left = 10; value.Top = 7; value.Width = 112; value.Height = 27; value.Font = new Font("Segoe UI Semibold", 15, FontStyle.Bold); value.ForeColor = Color.FromArgb(122, 218, 196); card.Controls.Add(value); Label label = new Label(); label.Text = labels[i]; label.Left = 10; label.Top = 36; label.Width = 115; label.Height = 18; label.Font = new Font("Segoe UI", 8, FontStyle.Regular); label.ForeColor = Color.FromArgb(163, 179, 198); card.Controls.Add(label); }
             Label who = new Label(); who.Text = "Character filter: " + (detectedPlayer.Length > 0 ? detectedPlayer : "not set"); who.Left = 24; who.Top = 253; who.Width = 420; who.Height = 24; who.Font = new Font("Segoe UI", 9, FontStyle.Regular); who.ForeColor = Color.FromArgb(163, 179, 198); f.Controls.Add(who);
-            Button close = new Button(); close.Text = "Close"; close.Left = 350; close.Top = 285; close.Width = 94; close.Height = 30; close.FlatStyle = FlatStyle.Flat; close.FlatAppearance.BorderColor = Color.FromArgb(65, 82, 103); close.BackColor = Color.FromArgb(34, 45, 62); close.ForeColor = Color.White; close.Click += delegate { f.Close(); }; f.Controls.Add(close); f.AcceptButton = close; f.ShowDialog(this);
+            Button copy = new Button(); copy.Text = "Copy summary"; copy.Left = 24; copy.Top = 320; copy.Width = 145; copy.Height = 30; copy.FlatStyle = FlatStyle.Flat; copy.FlatAppearance.BorderColor = Color.FromArgb(65, 82, 103); copy.BackColor = Color.FromArgb(34, 45, 62); copy.ForeColor = Color.White;
+            copy.Click += delegate { try { Clipboard.SetText(BuildFightSummaryText()); status.Text = "Fight summary copied to clipboard."; } catch (Exception ex) { MessageBox.Show(f, "Could not copy the summary:\r\n" + ex.Message, "Summary export", MessageBoxButtons.OK, MessageBoxIcon.Error); } }; f.Controls.Add(copy);
+            Button export = new Button(); export.Text = "Save summary .txt"; export.Left = 181; export.Top = 320; export.Width = 145; export.Height = 30; export.FlatStyle = FlatStyle.Flat; export.FlatAppearance.BorderColor = Color.FromArgb(65, 82, 103); export.BackColor = Color.FromArgb(34, 45, 62); export.ForeColor = Color.White;
+            export.Click += delegate { using (SaveFileDialog dialog = new SaveFileDialog()) { string safeEncounter = Regex.Replace(currentEncounter ?? "Encounter", @"[^A-Za-z0-9._-]+", "-").Trim('-'); if (safeEncounter.Length == 0) safeEncounter = "Encounter"; dialog.Title = "Save encounter summary"; dialog.Filter = "Text files (*.txt)|*.txt|All files (*.*)|*.*"; dialog.FileName = "MechanicBeacon-" + safeEncounter + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".txt"; if (dialog.ShowDialog(f) == DialogResult.OK) { try { File.WriteAllText(dialog.FileName, BuildFightSummaryText(), new UTF8Encoding(true)); status.Text = "Fight summary saved: " + dialog.FileName; } catch (Exception ex) { MessageBox.Show(f, "Could not save the summary:\r\n" + ex.Message, "Summary export", MessageBoxButtons.OK, MessageBoxIcon.Error); } } } }; f.Controls.Add(export);
+            Button close = new Button(); close.Text = "Close"; close.Left = 338; close.Top = 320; close.Width = 94; close.Height = 30; close.FlatStyle = FlatStyle.Flat; close.FlatAppearance.BorderColor = Color.FromArgb(65, 82, 103); close.BackColor = Color.FromArgb(34, 45, 62); close.ForeColor = Color.White; close.Click += delegate { f.Close(); }; f.Controls.Add(close); f.AcceptButton = close; f.ShowDialog(this);
         }
         private void ShowEventFeed() {
             Form f = new Form(); f.Text = "Recent Combat Events"; f.StartPosition = FormStartPosition.CenterParent; f.Size = new Size(700, 520); f.BackColor = Color.FromArgb(17, 20, 32);
@@ -808,7 +828,6 @@ Add-Type -TypeDefinition $source -Language CSharp -ReferencedAssemblies @($winFo
 $logoPath = Join-Path $PSScriptRoot 'PretzelWatermark-preview.png'
 $window = [MechanicBeaconOverlay.ControlWindow]::new($logFolder, $addonLua, $logoPath)
 [System.Windows.Forms.Application]::Run($window)
-
 
 
 

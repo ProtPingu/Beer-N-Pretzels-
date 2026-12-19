@@ -1,6 +1,6 @@
-# Beer And Pretzels 2.8.21
+﻿# Beer And Pretzels 2.8.22
 
-Beer And Pretzels provides local encounter alerts, per-instance filters, static raid mechanic notes, a loot journal, and roll-session tracking. The raid route planner is temporarily disabled.
+Beer And Pretzels provides local encounter alerts, per-instance filters, static raid mechanic notes, a boss-by-boss cooldown and reminder planner, player readiness checks, a raid marker bar, a loot journal, and roll-session tracking. The route planner remains disabled.
 
 ## Raid notes and callouts
 
@@ -14,7 +14,15 @@ Spoken callouts select short action sentences from confirmed mechanic notes and 
 
 ## Raid routes
 
-The Raid Route Planner is temporarily disabled while its route guidance is prepared. The page shows a red release-soon banner; route editing, the route marker, and auto-advance are unavailable.
+The Raid Route Planner remains temporarily disabled. This release adds a separate Raid Plan page and does not change the route planner.
+
+## Raid plan and readiness
+
+Open `/mb plan` to save a cooldown/reminder timeline, assignments, and local notes for each boss. Add one schedule entry per line as `MM:SS | player | cooldown or reminder`, then start it manually or opt into starting that boss plan when the encounter begins. Alerts are local and never cast abilities or send raid chat. Dispel and interrupt assignments are written by the raid leader; the addon does not detect teammates' assignments.
+
+The readiness panel checks the buffs and cooldowns you list for your own character. It also includes the game's standard ready check and a one-player invite button. The floating marker bar applies raid icons to your current target only when clicked; Skull is a quick trash marker. Marks are deliberate clicks; no target is marked automatically.
+
+Enable **combat logging on instance entry** in Raid Plan to use the WoW Forever logging API. It is off by default, never uploads logs, and respects the client's rate limit. The Windows companion can watch the resulting local log and export a fight summary.
 
 ## Timing and boss health
 
@@ -40,7 +48,6 @@ The loot tables are bundled in the addon for offline use.
 ## Look and sound
 
 Alert text now appears without a panel box. Choose its color, font, alignment, size, bold weight, outline, and shadow in Look and Sound; set the alert width and height on the Alerts page. Open `/mb look` to select a theme, font, text alignment, outline, and alert sound. Theme colors apply to both the alert and font sample. The font sample updates with your selections, and **Show on alert panel** previews the chosen font in the alert frame; unavailable fonts fall back to the game font and are identified below the sample. Built-in sounds preview when selected, and **Preview selected sound** replays them. Choose **Custom sound file**, put a `.ogg` or `.mp3` file in `Interface\AddOns\BeerAndPretzels\Media`, and enter its filename to use it for callouts. The **Spoken Callouts** card enables local text-to-speech and lets you select an installed game voice. Enable **VEM clips** to use matching recorded action clips from an installed DBM-VPVEM pack; unmatched callouts use Windows TTS. Spoken instructions stay short and omit raid and boss names. **Speak callouts aloud** is also available on the Alerts page. On the main settings page, **Preview boss cast bar** displays a sample outside an encounter. In the **Display** card, unlock **Lock cast bar position**, then drag the bar to move it; its position is saved. **Reset panel position** restores both panels to their defaults. Custom fonts and sounds go in `Interface\AddOns\BeerAndPretzels\Media`.
-
 
 
 
