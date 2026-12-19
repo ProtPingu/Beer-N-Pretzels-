@@ -8,19 +8,19 @@ Beer-N-Pretzels includes the **Beer And Pretzels** World of Warcraft addon and i
 
 ## Current versions
 
-- **Addon:** 2.8.22 (interface 16001)
+- **Addon:** 2.8.23 (interface 16001)
 - **Windows companion:** 1.0.2
 
 ## Install the addon
 
-1. Download `BeerAndPretzels-2.8.22.zip` from the [2.8.22 release](https://github.com/ProtPingu/Beer-N-Pretzels-/releases/tag/v2.8.22).
+1. Download `BeerAndPretzels-2.8.23.zip` from the [2.8.23 release](https://github.com/ProtPingu/Beer-N-Pretzels-/releases/tag/v2.8.23).
 2. Extract the `BeerAndPretzels` folder into `_forever_\Interface\AddOns\`.
 3. Confirm `BeerAndPretzels.toc` is directly inside `_forever_\Interface\AddOns\BeerAndPretzels\`.
 4. In WoW, reload the UI with `/reload`.
 
 ## Raid planning and readiness
 
-Version 2.8.22 adds a per-boss cooldown and reminder timeline, saved assignment notes for dispels and interrupts, personal buff/cooldown checks, local mechanic notes, optional instance-entry combat logging, a ready check, a one-player invite button, and a floating click-to-mark raid marker bar. Marks and invites require a deliberate click. Teammate readiness and assignments are not automatically detected. The Raid Route Planner remains disabled.
+Version 2.8.23 adds a per-boss cooldown and reminder timeline, saved assignment notes for dispels and interrupts, personal buff/cooldown checks, local mechanic notes, optional instance-entry combat logging, a ready check, a one-player invite button, and a floating click-to-mark raid marker bar. Marks and invites require a deliberate click. Teammate readiness and assignments are not automatically detected. The Raid Route Planner remains disabled.
 
 ## Start the Windows companion
 

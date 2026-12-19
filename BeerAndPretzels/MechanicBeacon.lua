@@ -2100,6 +2100,7 @@ enableDialogButton:SetScript("OnClick", function()
     addonData.voiceHelp:SetText(enabled and "Dialog audio enabled. Try the spoken preview." or "Could not enable Dialog audio. Turn it on in Options > Audio.")
 end)
 
+do
 local voiceErrorFrame = CreateFrame("Frame")
 voiceErrorFrame:RegisterEvent("VOICE_CHAT_TTS_PLAYBACK_FAILED")
 voiceErrorFrame:SetScript("OnEvent", function(_, _, status)
@@ -2114,21 +2115,22 @@ voiceErrorFrame:SetScript("OnEvent", function(_, _, status)
 end)
 
 -- Full customization page for window scale, alert layout, and the tavern UI palette.
-local customizeOptions = CreateFrame("Frame")
-customizeOptions.name = "Beer And Pretzels: Customize"
-customizeOptions:SetSize(620, 620)
-local customizeTitle = customizeOptions:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+addonData.customizeOptions = CreateFrame("Frame")
+addonData.customizeOptions.name = "Beer And Pretzels: Customize"
+addonData.customizeOptions:SetSize(620, 620)
+local customizeTitle = addonData.customizeOptions:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+addonData.customizeTitle = customizeTitle
 customizeTitle:SetPoint("TOPLEFT", 20, -20)
 customizeTitle:SetText("CUSTOMIZE YOUR TAVERN")
 customizeTitle:SetTextColor(1, 0.72, 0.34)
-customizeOptions.titleText = customizeTitle
-local customizeIntro = customizeOptions:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+addonData.customizeOptions.titleText = customizeTitle
+local customizeIntro = addonData.customizeOptions:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
 customizeIntro:SetPoint("TOPLEFT", customizeTitle, "BOTTOMLEFT", 0, -8)
 customizeIntro:SetWidth(570)
 customizeIntro:SetWordWrap(true)
 customizeIntro:SetText("Set window size, alert layout, colors, and background art. Alert fonts and sounds are under Look & Sound.")
-local layoutPanel = makeSettingsCard(customizeOptions, "LAYOUT & ALERT PANEL", 16, -90, 282, 492)
-local palettePanel = makeSettingsCard(customizeOptions, "COLORS & BACKGROUND", 312, -90, 292, 492)
+local layoutPanel = makeSettingsCard(addonData.customizeOptions, "LAYOUT & ALERT PANEL", 16, -90, 282, 492)
+local palettePanel = makeSettingsCard(addonData.customizeOptions, "COLORS & BACKGROUND", 312, -90, 292, 492)
 local maxSettingsScale = 1.25
 
 local function applySettingsWindowScale(value)
@@ -2234,6 +2236,8 @@ customizeResetNote:SetWidth(252)
 customizeResetNote:SetWordWrap(true)
 customizeResetNote:SetText("Reset returns this page's layout, watermark, and colors to their Beer & Pretzels defaults.")
 
+end
+
 -- Raid route marker
 addonData.raidRoutePresets = {
     hyjal = {
@@ -2282,17 +2286,19 @@ addonData.arrowShapes = {
     triangle = { "Triangle", ">" },
     diamond = { "Diamond", "<>" },
 }
-local routeOptions = CreateFrame("Frame")
-routeOptions.name = "Beer And Pretzels: Raid Routes"
-routeOptions:SetSize(620, 560)
-local routeTitle = routeOptions:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+do
+addonData.routeOptions = CreateFrame("Frame")
+addonData.routeOptions.name = "Beer And Pretzels: Raid Routes"
+addonData.routeOptions:SetSize(620, 560)
+local routeTitle = addonData.routeOptions:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+addonData.routeTitle = routeTitle
 routeTitle:SetPoint("TOPLEFT", 20, -20)
 routeTitle:SetText("RAID ROUTE PLANNER")
 routeTitle:SetTextColor(1, 0.72, 0.34)
-routeOptions.titleText = routeTitle
-local routeReleaseRibbon = CreateFrame("Frame", nil, routeOptions, "BackdropTemplate")
+addonData.routeOptions.titleText = routeTitle
+local routeReleaseRibbon = CreateFrame("Frame", nil, addonData.routeOptions, "BackdropTemplate")
 routeReleaseRibbon:SetSize(238, 28)
-routeReleaseRibbon:SetPoint("TOPRIGHT", routeOptions, "TOPRIGHT", -18, -14)
+routeReleaseRibbon:SetPoint("TOPRIGHT", addonData.routeOptions, "TOPRIGHT", -18, -14)
 routeReleaseRibbon:SetBackdrop(tooltipBackdrop(6))
 routeReleaseRibbon:SetBackdropColor(0.48, 0.035, 0.025, 0.98)
 routeReleaseRibbon:SetBackdropBorderColor(1, 0.24, 0.12, 1)
@@ -2300,13 +2306,13 @@ local routeReleaseText = routeReleaseRibbon:CreateFontString(nil, "OVERLAY", "Ga
 routeReleaseText:SetPoint("CENTER", routeReleaseRibbon, "CENTER", 0, 0)
 routeReleaseText:SetText("WILL BE RELEASED SOON")
 routeReleaseText:SetTextColor(1, 0.88, 0.80)
-local routeIntro = routeOptions:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+local routeIntro = addonData.routeOptions:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
 routeIntro:SetPoint("TOPLEFT", routeTitle, "BOTTOMLEFT", 0, -8)
 routeIntro:SetWidth(570)
 routeIntro:SetWordWrap(true)
 routeIntro:SetText("Choose a roster or custom order. Advance manually, or enable auto-advance for matching confirmed boss kills. The marker is not a compass.")
-local routePlanPanel = makeSettingsCard(routeOptions, "BOSS ORDER", 16, -90, 282, 435)
-local routeStylePanel = makeSettingsCard(routeOptions, "ARROW STYLE", 312, -90, 292, 435)
+local routePlanPanel = makeSettingsCard(addonData.routeOptions, "BOSS ORDER", 16, -90, 282, 435)
+local routeStylePanel = makeSettingsCard(addonData.routeOptions, "ARROW STYLE", 312, -90, 292, 435)
 
 local routeOrderLabel = routePlanPanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
 routeOrderLabel:SetPoint("TOPLEFT", 18, -42)
@@ -2495,10 +2501,10 @@ routeDragHelp:SetPoint("TOPLEFT", 20, -366)
 routeDragHelp:SetWidth(245)
 routeDragHelp:SetJustifyH("LEFT")
 routeDragHelp:SetText("Drag the marker from its edge to move it along the top of the screen. The layered glyph gives it a raised, 3D-style look.")
-local routeDisabledOverlay = CreateFrame("Frame", nil, routeOptions, "BackdropTemplate")
-routeDisabledOverlay:SetPoint("TOPLEFT", routeOptions, "TOPLEFT", 12, -84)
-routeDisabledOverlay:SetPoint("BOTTOMRIGHT", routeOptions, "BOTTOMRIGHT", -12, 12)
-routeDisabledOverlay:SetFrameLevel(routeOptions:GetFrameLevel() + 20)
+local routeDisabledOverlay = CreateFrame("Frame", nil, addonData.routeOptions, "BackdropTemplate")
+routeDisabledOverlay:SetPoint("TOPLEFT", addonData.routeOptions, "TOPLEFT", 12, -84)
+routeDisabledOverlay:SetPoint("BOTTOMRIGHT", addonData.routeOptions, "BOTTOMRIGHT", -12, 12)
+routeDisabledOverlay:SetFrameLevel(addonData.routeOptions:GetFrameLevel() + 20)
 routeDisabledOverlay:EnableMouse(true)
 routeDisabledOverlay:EnableMouseWheel(true)
 routeDisabledOverlay:SetBackdrop(tooltipBackdrop(10))
@@ -2513,6 +2519,8 @@ routeDisabledText:SetJustifyH("CENTER")
 routeDisabledText:SetText("ROUTE PLANNER IS TEMPORARILY DISABLED")
 routeDisabledText:SetTextColor(1, 0.75, 0.68)
 addonData.refreshRouteWidget()
+
+end
 
 local notesOptions = CreateFrame("Frame")
 notesOptions.name = "Beer And Pretzels: Mechanic Notes"
@@ -2649,21 +2657,23 @@ notesReminder:SetPoint("TOPLEFT", 24, -564)
 notesReminder:SetText("Readable boss cast starts are saved locally for future reference. Timing estimates need repeated observations and can be wrong; no combat-log access or mechanics are inferred.")
 notesOptions:SetScript("OnShow", function() refreshLearnedNotebook() end)
 
+do
 -- Raid planning tools: local schedules, assignments, readiness, and manual raid controls.
-local raidPlanOptions = CreateFrame("Frame")
-raidPlanOptions.name = "Beer And Pretzels: Raid Plan"
-raidPlanOptions:SetSize(620, 640)
-local raidPlanTitle = raidPlanOptions:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+addonData.raidPlanOptions = CreateFrame("Frame")
+addonData.raidPlanOptions.name = "Beer And Pretzels: Raid Plan"
+addonData.raidPlanOptions:SetSize(620, 640)
+local raidPlanTitle = addonData.raidPlanOptions:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+addonData.raidPlanTitle = raidPlanTitle
 raidPlanTitle:SetPoint("TOPLEFT", 20, -18)
 raidPlanTitle:SetText("RAID PLAN & READINESS")
 raidPlanTitle:SetTextColor(1, 0.72, 0.34)
-raidPlanOptions.titleText = raidPlanTitle
-local raidPlanIntro = raidPlanOptions:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+addonData.raidPlanOptions.titleText = raidPlanTitle
+local raidPlanIntro = addonData.raidPlanOptions:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
 raidPlanIntro:SetPoint("TOPLEFT", raidPlanTitle, "BOTTOMLEFT", 0, -6)
 raidPlanIntro:SetWidth(570)
 raidPlanIntro:SetWordWrap(true)
 raidPlanIntro:SetText("Plan cooldown rotations and assignments per boss. Timers are local reminders; abilities, dispels, and interrupts are never cast or assigned automatically.")
-local raidPlanScroll = CreateFrame("ScrollFrame", nil, raidPlanOptions, "UIPanelScrollFrameTemplate")
+local raidPlanScroll = CreateFrame("ScrollFrame", nil, addonData.raidPlanOptions, "UIPanelScrollFrameTemplate")
 raidPlanScroll:SetPoint("TOPLEFT", 14, -70)
 raidPlanScroll:SetPoint("BOTTOMRIGHT", -28, 12)
 raidPlanScroll:EnableMouseWheel(true)
@@ -3069,12 +3079,14 @@ end
 inviteNameBox:SetScript("OnTextChanged", inviteChanged)
 loadRaidPlanEditors(planBoss)
 
-local applyRaidPlanTheme = raidPlanOptions:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+local applyRaidPlanTheme = addonData.raidPlanOptions:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
 applyRaidPlanTheme:SetPoint("BOTTOMLEFT", 18, 2)
-raidPlanOptions:SetScript("OnShow", function()
+addonData.raidPlanOptions:SetScript("OnShow", function()
     saveRaidPlanEditors()
     planScheduleStatus:SetText("Saved plan: " .. planBoss)
 end)
+
+end
 
 -- Dedicated consumables page keeps the recommendations readable and within the settings window.
 addonData.consumablesOptions = CreateFrame("Frame")
@@ -3848,11 +3860,11 @@ addonData.tabPages = {
     alerts = addonData.alertsScroll,
     filters = addonData.contentOptions,
     look = appearanceOptions,
-    customize = customizeOptions,
+    customize = addonData.customizeOptions,
     more = addonData.moreAlertsOptions,
-    route = routeOptions,
+    route = addonData.routeOptions,
     notes = notesOptions,
-    plan = raidPlanOptions,
+    plan = addonData.raidPlanOptions,
     consumables = addonData.consumablesOptions,
     loot = lootOptions,
 }
@@ -3996,7 +4008,7 @@ addonData.applySettingsPresentation = function()
 end
 options:SetScript("OnShow", function() addonData.applySettingsPresentation() end)
 addonData.applySettingsPresentation()
-for _, heading in ipairs({ title, alertTitle, visualTitle, controlsTitle, addonData.contentHeader, appearanceTitle, routeTitle, raidPlanTitle, notesTitle, addonData.consumablesTitle, lootTitle, mediaTitle, customizeTitle }) do
+for _, heading in ipairs({ title, alertTitle, visualTitle, controlsTitle, addonData.contentHeader, appearanceTitle, addonData.routeTitle, addonData.raidPlanTitle, notesTitle, addonData.consumablesTitle, lootTitle, mediaTitle, addonData.customizeTitle }) do
     if heading then
         local palette = addonData.uiPalettes[MechanicBeaconDB.uiPalette] or addonData.uiPalettes.tavern
         heading:SetTextColor(palette.accent[1], palette.accent[2], palette.accent[3])

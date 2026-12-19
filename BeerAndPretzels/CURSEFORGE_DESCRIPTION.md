@@ -1,4 +1,4 @@
-﻿# Beer And Pretzels 2.8.22
+# Beer And Pretzels 2.8.23
 
 Beer And Pretzels is a lightweight encounter helper for WoW Forever. It brings mechanic notes, readable boss-cast alerts, learned timing estimates, and loot utilities together in one addon.
 
