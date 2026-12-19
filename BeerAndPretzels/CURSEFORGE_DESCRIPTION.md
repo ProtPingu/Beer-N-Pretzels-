@@ -1,4 +1,4 @@
-# Beer And Pretzels 2.8.23
+# Beer And Pretzels 2.8.24
 
 Beer And Pretzels is a lightweight encounter helper for WoW Forever. It brings mechanic notes, readable boss-cast alerts, learned timing estimates, and loot utilities together in one addon.
 
@@ -42,3 +42,7 @@ Cast estimates are based on repeated observations of readable boss casts. They c
 The addon uses normal game events and exposed UI data. It reads the combat log only if you turn on the optional combat log callouts and your game client allows addons to see it. It does not infer player position, announce to raid chat, automate rolls, or award items.
 
 
+
+### Version 2.8.24
+
+Fixed Raid Plan spacing and wrapped readiness labels. Repaired the secure click-to-mark buttons and raised their bar above settings panels. Automatic raid marking remains restricted by WoW, so every marker requires a click. Route planner remains disabled.

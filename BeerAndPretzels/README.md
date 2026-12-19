@@ -1,4 +1,4 @@
-# Beer And Pretzels 2.8.23
+# Beer And Pretzels 2.8.24
 
 Beer And Pretzels provides local encounter alerts, per-instance filters, static raid mechanic notes, a boss-by-boss cooldown and reminder planner, player readiness checks, a raid marker bar, a loot journal, and roll-session tracking. The route planner remains disabled.
 
@@ -14,7 +14,7 @@ Spoken callouts select short action sentences from confirmed mechanic notes and 
 
 ## Raid routes
 
-The Raid Route Planner remains temporarily disabled. This release adds a separate Raid Plan page and does not change the route planner. Version 2.8.23 also scopes page-specific Lua locals so the addon stays below the client's 200-local chunk limit.
+The Raid Route Planner remains temporarily disabled. This release adds a separate Raid Plan page and does not change the route planner. Version 2.8.23 also scopes page-specific Lua locals so the addon stays below the client's 200-local chunk limit. Version 2.8.24 fixes Raid Plan spacing and makes the readiness instructions fit, and repairs the floating marker bar with secure click macros. Marks still require a deliberate click because WoW blocks automatic raid marking.
 
 ## Raid plan and readiness
 

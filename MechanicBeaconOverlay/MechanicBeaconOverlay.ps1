@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 # new script parses, backs up the current files, installs, and relaunches.
 # Any failure (offline, bad hash, bad zip) is ignored and the current version runs.
 # ---------------------------------------------------------------------------
-$AppVersion        = '1.0.2'
+$AppVersion        = '1.0.3'
 $UpdateManifestUrl = 'https://raw.githubusercontent.com/ProtPingu/Beer-N-Pretzels-/main/MechanicBeaconOverlay/update.json'
 $settingsDir       = Join-Path $env:APPDATA 'BeerAndPretzelsMechanicOverlay'
 $settingsFile      = Join-Path $settingsDir 'settings.json'
@@ -208,6 +208,7 @@ namespace MechanicBeaconOverlay {
 
         [DllImport("user32.dll", CharSet = CharSet.Auto)] private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
         [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
         private const int SW_RESTORE = 9;
@@ -227,18 +228,26 @@ namespace MechanicBeaconOverlay {
                 IntPtr wow = FindWindow(null, "World of Warcraft");
                 if (wow == IntPtr.Zero) { eventStatus.Text = "Dispel auto-type skipped: World of Warcraft window not found."; return; }
                 if (IsIconic(wow)) ShowWindow(wow, SW_RESTORE);
-                if (!SetForegroundWindow(wow)) { eventStatus.Text = "Dispel auto-type skipped: could not focus the game window."; return; }
-                System.Threading.Thread.Sleep(60);
+                SetForegroundWindow(wow);
+                for (int attempt = 0; attempt < 10 && GetForegroundWindow() != wow; attempt++) {
+                    System.Threading.Thread.Sleep(100);
+                    SetForegroundWindow(wow);
+                }
+                if (GetForegroundWindow() != wow) { eventStatus.Text = "Dispel auto-type skipped: could not focus the game window."; return; }
+                System.Threading.Thread.Sleep(150);
                 string channel = dispelChannelBox.SelectedItem != null ? dispelChannelBox.SelectedItem.ToString() : "Party";
                 string slash = channel == "Raid" ? "/raid " : channel == "Say" ? "/say " : channel == "Yell" ? "/yell " : "/party ";
                 string fullMessage = slash + "Need " + dispelType + " dispel: " + spellName;
+                // Clear an open chat line without sending it, then leave the suggested request
+                // in a fresh chat input so the player can review and send it manually.
+                SendKeys.SendWait("{ESC}");
+                System.Threading.Thread.Sleep(60);
                 SendKeys.SendWait("{ENTER}");
-                System.Threading.Thread.Sleep(40);
+                System.Threading.Thread.Sleep(100);
                 SendKeys.SendWait(EscapeForSendKeys(fullMessage));
-                SendKeys.SendWait("{ENTER}");
                 lastDispelChatMessage = now;
-                eventStatus.Text = "Typed dispel request to " + channel.ToLowerInvariant() + " chat: " + spellName;
-            } catch { }
+                eventStatus.Text = "Dispel request typed in " + channel.ToLowerInvariant() + " chat. Review and press Enter to send: " + spellName;
+            } catch (Exception ex) { eventStatus.Text = "Dispel auto-type failed: " + ex.Message; }
         }
 
 

@@ -1,6 +1,6 @@
 {
-  "version": "1.0.2",
-  "url": "https://github.com/ProtPingu/Beer-N-Pretzels-/releases/download/v1.0.2/MechanicBeaconOverlay-1.0.2.zip",
-  "sha256": "9B2C1AD2C134E98BADA6079C98C8A3274D528142F255C06A595C9F9F753FAA42",
-  "notes": "Fight summaries can now be copied or saved as text."
+  "version": "1.0.3",
+  "url": "https://github.com/ProtPingu/Beer-N-Pretzels-/releases/download/v1.0.3/MechanicBeaconOverlay-1.0.3.zip",
+  "sha256": "F30CE4F2F6DAEB08D3B59EDCBDE1896CC774A0EC0C4EAB6EFAD85F5D1668DB94",
+  "notes": "Dispel requests now stay in the selected WoW chat input for review; improved game-window focus handling."
 }

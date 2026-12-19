@@ -6,31 +6,53 @@ Beer-N-Pretzels includes the **Beer And Pretzels** World of Warcraft addon and i
 
 ![Beer And Pretzels addon preview](previews/addon.png)
 
+![Windows launcher preview](previews/windows-launcher.png)
+
 ## Current versions
 
-- **Addon:** 2.8.23 (interface 16001)
-- **Windows companion:** 1.0.2
+- **Addon:** 2.8.24 (interface 16001)
+- **Windows companion:** 1.0.3
 
 ## Install the addon
 
-1. Download `BeerAndPretzels-2.8.23.zip` from the [2.8.23 release](https://github.com/ProtPingu/Beer-N-Pretzels-/releases/tag/v2.8.23).
+1. Download `BeerAndPretzels-2.8.24.zip` from the [2.8.24 release](https://github.com/ProtPingu/Beer-N-Pretzels-/releases/tag/v2.8.24).
 2. Extract the `BeerAndPretzels` folder into `_forever_\Interface\AddOns\`.
 3. Confirm `BeerAndPretzels.toc` is directly inside `_forever_\Interface\AddOns\BeerAndPretzels\`.
 4. In WoW, reload the UI with `/reload`.
 
 ## Raid planning and readiness
 
-Version 2.8.23 adds a per-boss cooldown and reminder timeline, saved assignment notes for dispels and interrupts, personal buff/cooldown checks, local mechanic notes, optional instance-entry combat logging, a ready check, a one-player invite button, and a floating click-to-mark raid marker bar. Marks and invites require a deliberate click. Teammate readiness and assignments are not automatically detected. The Raid Route Planner remains disabled.
+Version 2.8.24 adds a per-boss cooldown and reminder timeline, saved assignment notes for dispels and interrupts, personal buff/cooldown checks, local mechanic notes, optional instance-entry combat logging, a ready check, a one-player invite button, and a floating click-to-mark raid marker bar. Marks and invites require a deliberate click. Teammate readiness and assignments are not automatically detected. The Raid Route Planner remains disabled.
 
 ## Start the Windows companion
 
-1. Download `MechanicBeaconOverlay-1.0.2.zip` from the [1.0.2 companion release](https://github.com/ProtPingu/Beer-N-Pretzels-/releases/tag/v1.0.2).
+1. Download `MechanicBeaconOverlay-1.0.3.zip` from the [1.0.3 companion release](https://github.com/ProtPingu/Beer-N-Pretzels-/releases/tag/v1.0.3).
 2. Extract the `MechanicBeaconOverlay` folder.
 3. Double-click `Start Mechanic Beacon Overlay.bat`.
 4. Enable Advanced Combat Logging in WoW, type `/combatlog`, and confirm the companion is watching the `Logs` folder.
 
-The companion offers spoken callouts, a click-through overlay, fight summaries with copy and text export, recent events, optional screen OCR, and local DBM/BigWigs import. Auto-type for dispel requests is off by default. See `MechanicBeaconOverlay/README.md` for details.
+The companion offers spoken callouts, a click-through overlay, fight summaries with copy and text export, recent events, optional screen OCR, and local DBM/BigWigs import. Auto-type for dispel requests is off by default; when enabled, requests are typed into chat for review and are not sent automatically. See `MechanicBeaconOverlay/README.md` for details.
 
 ## Rollback downloads
 
 Previous addon and companion versions are retained on the GitHub releases page. Each new release includes the immediately previous build as a rollback download.
+## Version 2.8.24 patch notes
+
+- Fixed overlapping Raid Plan controls and clipped readiness labels.
+- Repaired the floating marker buttons using secure, user-clicked macros, and raised the bar above the settings UI.
+- Automatic marking remains unavailable because WoW requires a hardware click for protected raid-mark actions.
+- The Raid Route Planner remains disabled.
+
+## Version 2.8.24 and companion 1.0.3 patch notes
+
+### Fixed
+
+- Repositioned Raid Plan controls so schedule status, the auto-start option, and encounter selector no longer overlap.
+- Shortened readiness prompts so their labels fit the panel.
+- Raised the raid marker bar above the settings screen and changed marker buttons to secure, click-triggered macros.
+- Improved companion game-window focus checking before it types dispel requests.
+
+### Added
+
+- Dispel requests now remain in the selected chat input for review; they are not sent automatically.
+- Kept the Raid Route Planner disabled. Automatic raid marking remains blocked by WoW protected-action rules; markers must be clicked.
