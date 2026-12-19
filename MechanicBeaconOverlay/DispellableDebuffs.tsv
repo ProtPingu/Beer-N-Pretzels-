@@ -1,0 +1,4 @@
+# Add or override dispellable debuffs here: "Spell Name<TAB>Type", one per line.
+# Type is Magic, Curse, Poison, or Disease. Lines starting with # are ignored.
+# Entries here are merged with (and override) the built-in list in the script.
+

@@ -1,0 +1,6 @@
+{
+  "version": "1.0.1",
+  "url": "https://github.com/ProtPingu/Beer-N-Pretzels-/releases/download/v1.0.1/MechanicBeaconOverlay-1.0.1.zip",
+  "sha256": "1F7A70FB73F48D5069F33FD913BA19C7CF8EAB8180913FEBC64694B7F14C095F",
+  "notes": "Fixes the startup compile error so the control window opens correctly. Includes the launcher, local mechanic data, and setup guide."
+}
