@@ -2,6 +2,8 @@
 
 Beer-N-Pretzels includes the **Beer And Pretzels** World of Warcraft addon and its optional Windows companion. The companion reads the game's local combat log and displays mechanic callouts. Its optional known-dispel helper can send a request to the selected chat channel when enabled.
 
+The original addon and companion source code are MIT licensed. The license is included in the repository and in both project folders; Blizzard-owned game artwork and data, plus third-party materials, retain their respective terms.
+
 ## Preview
 
 ![Beer And Pretzels addon preview](previews/addon.png)

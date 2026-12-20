@@ -1,5 +1,7 @@
 ﻿# Raid Assist Companion
 
+Original companion and addon source code is MIT licensed; see [LICENSE](LICENSE). Blizzard-owned game artwork and data, and third-party materials, remain under their respective terms.
+
 Windows helper for WoW Forever: reads the game's `WoWCombatLog*.txt`, speaks supported mechanic callouts, displays an overlay, and uses optional Tesseract OCR to match visible spell names and boss health phases against the installed raid profiles.
 
 The companion scans installed `DBM-Party-*`, `DBM-Raids-*`, `LittleWigs*`, and `BigWigs_*` Lua modules for explicit dungeon and raid spell alerts at startup in the background; **IMPORT DBM / BIGWIGS** rescans your local addon library on demand. It reads DBM spell event registrations and warnings, plus BigWigs/LittleWigs spell log and message calls. Keep the local addons updated to refresh this source. Alerts that a module derives dynamically without an explicit spell ID cannot be imported from static Lua text. The import does not fetch or interpret guide pages or videos. Use **VIEW MECHANICS** to browse the loaded spell-name tips and imported callouts.

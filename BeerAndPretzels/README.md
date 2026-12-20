@@ -1,6 +1,8 @@
-# Beer And Pretzels 2.8.27
+# Beer And Pretzels 2.8.28
 
 Beer And Pretzels provides local encounter alerts, per-instance filters, static raid mechanic notes, a boss-by-boss cooldown and reminder planner, player readiness checks, a raid marker bar, a loot journal, and roll-session tracking. The route planner remains disabled.
+
+Original addon and companion source code is MIT licensed. See [LICENSE](LICENSE); Blizzard-owned game artwork and data, and third-party materials, remain under their respective terms.
 
 ## Raid notes and callouts
 
