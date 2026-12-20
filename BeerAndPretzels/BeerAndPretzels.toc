@@ -2,7 +2,7 @@
 ## Title: Beer And Pretzels
 ## Notes: Encounter alerts, dungeon journal loot tables, and roll sessions.
 ## Author: Pingu
-## Version: 2.8.24
+## Version: 2.8.26
 ## IconTexture: Interface\AddOns\BeerAndPretzels\RavenwatchIcon
 ## AddonCompartmentFunc: BeerAndPretzels_AddonCompartmentClick
 ## SavedVariables: MechanicBeaconDB

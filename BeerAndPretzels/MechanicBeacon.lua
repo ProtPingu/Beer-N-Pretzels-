@@ -19,6 +19,7 @@ addonData.uiPalettes = {
     forest = { label = "Forest Ale", root = {0.018, 0.050, 0.032}, rootBorder = {0.35, 0.72, 0.45}, panel = {0.028, 0.085, 0.052}, border = {0.20, 0.49, 0.30}, accent = {0.57, 1, 0.68}, text = {0.80, 0.93, 0.82}, button = {0.035, 0.12, 0.065}, pressed = {0.07, 0.25, 0.13} },
     violet = { label = "Arcane Reserve", root = {0.045, 0.022, 0.075}, rootBorder = {0.63, 0.42, 0.90}, panel = {0.072, 0.035, 0.12}, border = {0.42, 0.25, 0.68}, accent = {0.83, 0.67, 1}, text = {0.89, 0.84, 0.96}, button = {0.11, 0.05, 0.18}, pressed = {0.23, 0.11, 0.34} },
 }
+-- Drop the obsolete combat-log cache saved by older versions.
 MechanicBeaconDB.combatLog = nil
 
 do
@@ -50,6 +51,21 @@ for _, key in ipairs({ "learned", "mutedInstances", "knownInstances", "raidRoute
 end
 for key, value in pairs(defaults) do
     if MechanicBeaconDB[key] == nil then MechanicBeaconDB[key] = value end
+end
+if type(MechanicBeaconDB.raidMarkHotkeys) ~= "table" then MechanicBeaconDB.raidMarkHotkeys = {} end
+for index = 1, 8 do
+    if type(MechanicBeaconDB.raidMarkHotkeys[index]) ~= "string" then
+        MechanicBeaconDB.raidMarkHotkeys[index] = "ALT-CTRL-" .. index
+    elseif MechanicBeaconDB.raidMarkHotkeys[index] ~= "" then
+        local key = MechanicBeaconDB.raidMarkHotkeys[index]
+        local hasAlt, hasControl, hasShift = key:find("ALT%-") ~= nil, key:find("CTRL%-") ~= nil, key:find("SHIFT%-") ~= nil
+        local baseKey = key:gsub("ALT%-", ""):gsub("CTRL%-", ""):gsub("SHIFT%-", "")
+        local modifiers = {}
+        if hasAlt then table.insert(modifiers, "ALT") end
+        if hasControl then table.insert(modifiers, "CTRL") end
+        if hasShift then table.insert(modifiers, "SHIFT") end
+        MechanicBeaconDB.raidMarkHotkeys[index] = (#modifiers > 0 and (table.concat(modifiers, "-") .. "-") or "") .. baseKey
+    end
 end
 if type(MechanicBeaconDB.genericBossHPPercent) ~= "number" then MechanicBeaconDB.genericBossHPPercent = 20 end
 
@@ -1594,6 +1610,11 @@ resetButton:SetScript("OnClick", function()
     MechanicBeaconDB.castBarX, MechanicBeaconDB.castBarY = defaultCastBarX, defaultCastBarY
     castBarWrap:ClearAllPoints()
     castBarWrap:SetPoint("CENTER", UIParent, "CENTER", defaultCastBarX, defaultCastBarY)
+    if addonData.raidMarkBar and not (InCombatLockdown and InCombatLockdown()) then
+        MechanicBeaconDB.raidMarkBarX, MechanicBeaconDB.raidMarkBarY = 0, -170
+        addonData.raidMarkBar:ClearAllPoints()
+        addonData.raidMarkBar:SetPoint("TOP", UIParent, "TOP", 0, -170)
+    end
 end)
 addCheckbox(controlsPanel, "Show boss cast bar", 286, -68, "castBar", function(enabled)
     if not enabled then
@@ -2522,10 +2543,13 @@ addonData.refreshRouteWidget()
 
 end
 
+do
 local notesOptions = CreateFrame("Frame")
+addonData.notesOptions = notesOptions
 notesOptions.name = "Beer And Pretzels: Mechanic Notes"
 notesOptions:SetSize(620, 610)
 local notesTitle = notesOptions:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+addonData.notesTitle = notesTitle
 notesTitle:SetPoint("TOPLEFT", 20, -20)
 notesTitle:SetText("MECHANIC NOTES")
 notesTitle:SetTextColor(1, 0.72, 0.34)
@@ -2545,6 +2569,7 @@ table.sort(bossChoices, function(a, b)
     return a[1] < b[1]
 end)
 local selectedBoss = addonData.raidProfiles.Onyxia and "Onyxia" or (bossChoices[1] and bossChoices[1][2])
+addonData.selectedBoss = selectedBoss
 local selectedMechanic
 local refreshLearnedNotebook
 local noteBodyScroll = CreateFrame("ScrollFrame", nil, notesPanel, "UIPanelScrollFrameTemplate")
@@ -2604,6 +2629,7 @@ local function refreshMechanicMenu()
 end
 addChoice(notesPanel, "Encounter", 18, -58, bossChoices, function() return selectedBoss end, function(bossName)
     selectedBoss = bossName
+    addonData.selectedBoss = bossName
     refreshMechanicMenu()
     if refreshLearnedNotebook then refreshLearnedNotebook() end
 end, 500, true)
@@ -2656,6 +2682,7 @@ notesReminder:SetJustifyH("LEFT")
 notesReminder:SetPoint("TOPLEFT", 24, -564)
 notesReminder:SetText("Readable boss cast starts are saved locally for future reference. Timing estimates need repeated observations and can be wrong; no combat-log access or mechanics are inferred.")
 notesOptions:SetScript("OnShow", function() refreshLearnedNotebook() end)
+end
 
 do
 -- Raid planning tools: local schedules, assignments, readiness, and manual raid controls.
@@ -2678,7 +2705,7 @@ raidPlanScroll:SetPoint("TOPLEFT", 14, -70)
 raidPlanScroll:SetPoint("BOTTOMRIGHT", -28, 12)
 raidPlanScroll:EnableMouseWheel(true)
 local raidPlanChild = CreateFrame("Frame", nil, raidPlanScroll)
-raidPlanChild:SetSize(560, 820)
+raidPlanChild:SetSize(560, 910)
 raidPlanScroll:SetScrollChild(raidPlanChild)
 raidPlanScroll:SetScript("OnMouseWheel", function(self, delta)
     local maximum = self:GetVerticalScrollRange() or 0
@@ -2718,7 +2745,7 @@ local function makeRaidPlanRecord(bossName)
     return plan
 end
 local planBoss = MechanicBeaconDB.raidPlanBoss
-if type(planBoss) ~= "string" or not addonData.raidProfiles[planBoss] then planBoss = selectedBoss end
+if type(planBoss) ~= "string" or not addonData.raidProfiles[planBoss] then planBoss = addonData.selectedBoss end
 local planScheduleBox, planAssignmentsBox, planNotesBox
 local planScheduleStatus, readinessStatus, autoLogStatus
 local function saveRaidPlanEditors()
@@ -2935,7 +2962,7 @@ autoLogStatus:SetWidth(236)
 autoLogStatus:SetWordWrap(true)
 autoLogStatus:SetText("Off by default. When enabled, logging starts only on instance entry; it is never uploaded.")
 
-local markerOptionsPanel = makeSettingsCard(raidPlanChild, "RAID MARKER BAR", 290, -588, 270, 192)
+local markerOptionsPanel = makeSettingsCard(raidPlanChild, "RAID MARKER BAR", 290, -588, 270, 286)
 addCheckbox(markerOptionsPanel, "Show the floating marker bar", 10, -36, "raidMarkBarVisible", function(show)
     MechanicBeaconDB.raidMarkBarVisible = show and true or false
     if InCombatLockdown and InCombatLockdown() then
@@ -2948,12 +2975,97 @@ local markerHelp = markerOptionsPanel:CreateFontString(nil, "ARTWORK", "GameFont
 markerHelp:SetPoint("TOPLEFT", 16, -66)
 markerHelp:SetWidth(236)
 markerHelp:SetWordWrap(true)
-markerHelp:SetText("Click a marker to apply it to your current target. Skull is a quick trash marker. The game may require raid-leader or assistant rights.")
-local markerHelp2 = markerOptionsPanel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-markerHelp2:SetPoint("TOPLEFT", 16, -120)
-markerHelp2:SetWidth(236)
-markerHelp2:SetWordWrap(true)
-markerHelp2:SetText("Each marker is click-to-mark. No target is marked automatically.")
+    markerHelp:SetText("Click a marker for mouseover or target. Press R for target Skull (replaces turn right). Group permissions apply.")
+do
+    local markerHotkeyOwner = CreateFrame("Frame", nil, UIParent)
+    local markerHotkeyLabel = markerOptionsPanel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    markerHotkeyLabel:SetPoint("TOPLEFT", 16, -108)
+    markerHotkeyLabel:SetText("Shortcuts: click a slot, then press a modifier + key.")
+    local markerHotkeyStatus = markerOptionsPanel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    markerHotkeyStatus:SetPoint("TOPLEFT", 16, -238)
+    markerHotkeyStatus:SetWidth(236)
+    markerHotkeyStatus:SetWordWrap(true)
+
+    local function applyMarkerHotkeys()
+        if InCombatLockdown and InCombatLockdown() then return end
+        if type(ClearOverrideBindings) ~= "function" or type(SetOverrideBindingClick) ~= "function" then
+            markerHotkeyStatus:SetText("This game client does not support marker shortcuts.")
+            return
+        end
+        ClearOverrideBindings(markerHotkeyOwner)
+        for index = 1, 8 do
+            local key = MechanicBeaconDB.raidMarkHotkeys[index]
+            if key and key ~= "" then
+                SetOverrideBindingClick(markerHotkeyOwner, true, key,
+                    "BeerAndPretzelsRaidMarkButton" .. index, "LeftButton")
+            end
+        end
+        SetOverrideBindingClick(markerHotkeyOwner, true, "R", "BeerAndPretzelsRaidMarkButton8", "LeftButton")
+        markerHotkeyStatus:SetText("R clicks the visible Skull marker for your current target and replaces turn right. Other shortcuts override their keys while loaded.")
+    end
+    addonData.applyMarkerHotkeys = applyMarkerHotkeys
+    markerHotkeyOwner:RegisterEvent("PLAYER_REGEN_ENABLED")
+    markerHotkeyOwner:SetScript("OnEvent", applyMarkerHotkeys)
+
+    local function displayKey(key)
+        if not key or key == "" then return "Unbound" end
+        local label = key:gsub("CTRL%-", "Ctrl+"):gsub("ALT%-", "Alt+"):gsub("SHIFT%-", "Shift+")
+        return label
+    end
+    local modifierKeys = { LSHIFT = true, RSHIFT = true, LCTRL = true, RCTRL = true, LALT = true, RALT = true }
+    for index = 1, 8 do
+        local markerIndex = index
+        local column = (index - 1) % 2
+        local row = math.floor((index - 1) / 2)
+        local keyButton = CreateFrame("Button", nil, markerOptionsPanel, "UIPanelButtonTemplate")
+        keyButton:SetSize(108, 22)
+        keyButton:SetNormalFontObject("GameFontNormalSmall")
+        keyButton:SetPoint("TOPLEFT", 12 + column * 116, -126 - row * 28)
+        keyButton:SetText(index .. ": " .. displayKey(MechanicBeaconDB.raidMarkHotkeys[index]))
+        keyButton:SetScript("OnClick", function(self)
+            if InCombatLockdown and InCombatLockdown() then
+                markerHotkeyStatus:SetText("Change marker shortcuts out of combat.")
+                return
+            end
+            self.waitingForKey = true
+            self:SetText("Press key")
+            self:EnableKeyboard(true)
+            if self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(false) end
+        end)
+        keyButton:SetScript("OnKeyDown", function(self, key)
+            if not self.waitingForKey then return end
+            if key == "ESCAPE" then
+                self.waitingForKey = false
+                self:EnableKeyboard(false)
+                self:SetText(markerIndex .. ": " .. displayKey(MechanicBeaconDB.raidMarkHotkeys[markerIndex]))
+                return
+            end
+            if modifierKeys[key] then return end
+            local parts = {}
+            if IsAltKeyDown and IsAltKeyDown() then table.insert(parts, "ALT") end
+            if IsControlKeyDown and IsControlKeyDown() then table.insert(parts, "CTRL") end
+            if IsShiftKeyDown and IsShiftKeyDown() then table.insert(parts, "SHIFT") end
+            if #parts == 0 then
+                markerHotkeyStatus:SetText("Use Ctrl, Alt, or Shift with the key to avoid replacing an unmodified keybind.")
+                return
+            end
+            table.insert(parts, key)
+            local binding = table.concat(parts, "-")
+            for otherIndex = 1, 8 do
+                if otherIndex ~= markerIndex and MechanicBeaconDB.raidMarkHotkeys[otherIndex] == binding then
+                    markerHotkeyStatus:SetText("That shortcut is already assigned to marker " .. otherIndex .. ".")
+                    return
+                end
+            end
+            MechanicBeaconDB.raidMarkHotkeys[markerIndex] = binding
+            self.waitingForKey = false
+            self:EnableKeyboard(false)
+            self:SetText(markerIndex .. ": " .. displayKey(binding))
+            markerHotkeyStatus:SetText("Marker " .. markerIndex .. " shortcut set to " .. displayKey(binding) .. ".")
+            applyMarkerHotkeys()
+        end)
+    end
+end
 
 local raidMarkBar = CreateFrame("Frame", "BeerAndPretzelsRaidMarkBar", UIParent, "BackdropTemplate")
 addonData.raidMarkBar = raidMarkBar
@@ -2966,7 +3078,7 @@ raidMarkBar:SetMovable(true)
 raidMarkBar:RegisterForDrag("LeftButton")
 raidMarkBar:EnableMouse(true)
 raidMarkBar:SetBackdrop(tooltipBackdrop(8))
-raidMarkBar:SetBackdropColor(0.02, 0.025, 0.04, 0.94)
+raidMarkBar:SetBackdropColor(0.12, 0.075, 0.035, 0.42)
 raidMarkBar:SetBackdropBorderColor(0.68, 0.38, 0.14, 1)
 raidMarkBar:SetScript("OnDragStart", function(self) self:StartMoving() end)
 raidMarkBar:SetScript("OnDragStop", function(self)
@@ -2977,37 +3089,44 @@ end)
 local markLabels = { "STAR", "CIRCLE", "DIAMOND", "TRIANGLE", "MOON", "SQUARE", "CROSS", "SKULL" }
 for index, label in ipairs(markLabels) do
     local markerLabel = label
-    local markButton = CreateFrame("Button", nil, raidMarkBar, "SecureActionButtonTemplate")
-    markButton:SetSize(40, 34)
-    markButton:SetNormalTexture("Interface\\Buttons\\UI-Panel-Button-Up")
-    markButton:SetPushedTexture("Interface\\Buttons\\UI-Panel-Button-Down")
-    markButton:SetHighlightTexture("Interface\\Buttons\\UI-Panel-Button-Highlight")
-    local markText = markButton:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    markText:SetPoint("CENTER")
-    markButton:SetPoint("LEFT", raidMarkBar, "LEFT", 8 + (index - 1) * 42, 0)
-    markText:SetText(tostring(index))
+    local markButtonTemplate = BackdropTemplateMixin and "SecureActionButtonTemplate,BackdropTemplate" or "SecureActionButtonTemplate"
+    local markButton = CreateFrame("Button", "BeerAndPretzelsRaidMarkButton" .. index, raidMarkBar, markButtonTemplate)
+    markButton:SetSize(40, 40)
+    if markButton.SetBackdrop then
+        markButton:SetBackdrop(tooltipBackdrop(5))
+        markButton:SetBackdropColor(0.11, 0.075, 0.035, 0.88)
+        markButton:SetBackdropBorderColor(0.72, 0.43, 0.16, 1)
+    end
+    markButton:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+    local markIcon = markButton:CreateTexture(nil, "OVERLAY")
+    markIcon:SetSize(28, 28)
+    markIcon:SetPoint("CENTER", markButton, "CENTER", 0, 0)
+    markIcon:SetTexture("Interface\\TargetingFrame\\UI-RaidTargetingIcon_" .. index)
+    markButton:SetPoint("LEFT", raidMarkBar, "LEFT", 11 + (index - 1) * 42, 0)
     markButton:SetAttribute("type", "macro")
-    markButton:SetAttribute("macrotext", "/tm [@mouseover,exists][] " .. index)
-
-
-
+    markButton:SetAttribute("macrotext", index == 8 and "/tm 8" or ("/tm [@mouseover,exists][] " .. index))
     markButton:RegisterForClicks("AnyUp", "AnyDown")
     markButton:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText("Mark current target: " .. markerLabel)
+        GameTooltip:SetText(index == 8 and "Mark current target with Skull" or ("Mark mouseover or current target: " .. markerLabel))
         GameTooltip:Show()
     end)
     markButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
 end
-local readyCheckButton = CreateFrame("Button", nil, raidMarkBar, "SecureActionButtonTemplate")
-readyCheckButton:SetSize(132, 34)
-readyCheckButton:SetNormalTexture("Interface\\Buttons\\UI-Panel-Button-Up")
-readyCheckButton:SetPushedTexture("Interface\\Buttons\\UI-Panel-Button-Down")
-readyCheckButton:SetHighlightTexture("Interface\\Buttons\\UI-Panel-Button-Highlight")
+local readyCheckTemplate = BackdropTemplateMixin and "SecureActionButtonTemplate,BackdropTemplate" or "SecureActionButtonTemplate"
+local readyCheckButton = CreateFrame("Button", nil, raidMarkBar, readyCheckTemplate)
+readyCheckButton:SetSize(132, 40)
+if readyCheckButton.SetBackdrop then
+    readyCheckButton:SetBackdrop(tooltipBackdrop(6))
+    readyCheckButton:SetBackdropColor(0.18, 0.11, 0.045, 0.92)
+    readyCheckButton:SetBackdropBorderColor(0.82, 0.50, 0.18, 1)
+end
+readyCheckButton:SetHighlightTexture("Interface\\Buttons\\WHITE8X8", "ADD")
 local readyCheckText = readyCheckButton:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 readyCheckText:SetPoint("CENTER")
 readyCheckText:SetText("Ready check")
-readyCheckButton:SetPoint("LEFT", raidMarkBar, "LEFT", 350, 0)
+readyCheckText:SetTextColor(1, 0.82, 0.39)
+readyCheckButton:SetPoint("RIGHT", raidMarkBar, "RIGHT", -11, 0)
 
 readyCheckButton:SetAttribute("type", "macro")
 readyCheckButton:SetAttribute("macrotext", "/readycheck")
@@ -3018,6 +3137,7 @@ readyCheckButton:SetScript("OnEnter", function(self)
     GameTooltip:Show()
 end)
 readyCheckButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+if addonData.applyMarkerHotkeys then addonData.applyMarkerHotkeys() end
 if MechanicBeaconDB.raidMarkBarVisible == nil then MechanicBeaconDB.raidMarkBarVisible = true end
 if MechanicBeaconDB.raidMarkBarVisible then raidMarkBar:Show() else raidMarkBar:Hide() end
 
@@ -3093,8 +3213,6 @@ end
 inviteNameBox:SetScript("OnTextChanged", inviteChanged)
 loadRaidPlanEditors(planBoss)
 
-local applyRaidPlanTheme = addonData.raidPlanOptions:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-applyRaidPlanTheme:SetPoint("BOTTOMLEFT", 18, 2)
 addonData.raidPlanOptions:SetScript("OnShow", function()
     saveRaidPlanEditors()
     planScheduleStatus:SetText("Saved plan: " .. planBoss)
@@ -3877,7 +3995,7 @@ addonData.tabPages = {
     customize = addonData.customizeOptions,
     more = addonData.moreAlertsOptions,
     route = addonData.routeOptions,
-    notes = notesOptions,
+    notes = addonData.notesOptions,
     plan = addonData.raidPlanOptions,
     consumables = addonData.consumablesOptions,
     loot = lootOptions,
@@ -3911,7 +4029,7 @@ for _, spec in ipairs({
     button:SetText(spec.text)
     button:SetScript("OnClick", function() addonData.selectSettingsTab(tabKey) end)
     addonData.tabButtons[tabKey] = button
-    tabX = tabX + spec.width + 5
+    tabX = tabX + spec.width + 4
 end
 addonData.selectSettingsTab = function(tabKey)
     if not addonData.tabPages[tabKey] then tabKey = "alerts" end
@@ -4022,7 +4140,7 @@ addonData.applySettingsPresentation = function()
 end
 options:SetScript("OnShow", function() addonData.applySettingsPresentation() end)
 addonData.applySettingsPresentation()
-for _, heading in ipairs({ title, alertTitle, visualTitle, controlsTitle, addonData.contentHeader, appearanceTitle, addonData.routeTitle, addonData.raidPlanTitle, notesTitle, addonData.consumablesTitle, lootTitle, mediaTitle, addonData.customizeTitle }) do
+for _, heading in ipairs({ title, alertTitle, visualTitle, controlsTitle, addonData.contentHeader, appearanceTitle, addonData.routeTitle, addonData.raidPlanTitle, addonData.notesTitle, addonData.consumablesTitle, lootTitle, mediaTitle, addonData.customizeTitle }) do
     if heading then
         local palette = addonData.uiPalettes[MechanicBeaconDB.uiPalette] or addonData.uiPalettes.tavern
         heading:SetTextColor(palette.accent[1], palette.accent[2], palette.accent[3])
