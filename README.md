@@ -1,6 +1,6 @@
 # Beer-N-Pretzels
 
-Beer-N-Pretzels includes the **Beer And Pretzels** World of Warcraft addon and its optional Windows companion. The companion reads the game's local combat log and displays mechanic callouts; it does not send raid chat messages.
+Beer-N-Pretzels includes the **Beer And Pretzels** World of Warcraft addon and its optional Windows companion. The companion reads the game's local combat log and displays mechanic callouts. Its optional known-dispel helper can send a request to the selected chat channel when enabled.
 
 ## Preview
 
