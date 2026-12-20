@@ -1,4 +1,4 @@
-# Beer And Pretzels 2.8.24
+# Beer And Pretzels 2.8.27
 
 Beer And Pretzels provides local encounter alerts, per-instance filters, static raid mechanic notes, a boss-by-boss cooldown and reminder planner, player readiness checks, a raid marker bar, a loot journal, and roll-session tracking. The route planner remains disabled.
 
@@ -37,6 +37,8 @@ On **Mechanic Notes**, the addon detects your class and lets you select Tank, He
 ## Combat log callouts
 
 The addon cannot consume combat-log events in this client. The optional Windows companion tails WoW's local log file and loads `MechanicBeaconCombatData.tsv` from the add-on folder. It shows compatible spell-event action prompts and starts linked cooldown reminders after the first observed event. Enable Advanced Combat Logging, type `/combatlog`, then start the companion. Custom phase timers that have no linked spell ID cannot be inferred from logs alone.
+
+The optional companion provides deeper local combat-log callouts, spoken alerts, fight summaries, recent events, optional screen watching, and local DBM/BigWigs import. Its Windows `.bat` launcher and the addon and companion source are publicly available in the [GitHub repository](https://github.com/ProtPingu/Beer-N-Pretzels-/tree/main/MechanicBeaconOverlay). The addon settings include a companion card with this link and a short feature overview.
 ## Dungeon Journal and rolls
 
 Open `/mb loot` to browse a three-column journal: instance, boss, and drops. Shift-click an item to insert its link into the active chat box; Ctrl-click an equippable item to preview it in the dressing room. Onyxia's Lair, Hyjal Summit, and Barrow Deeps use WowTBC.GG's Warcraft Forever loot tables, including the source item icons and item stats in hover tooltips. Those tables do not publish drop percentages, so those chances display as `TBD`. Other loot sources and locally observed drops remain available, with recorded kill and loot counts when present.
