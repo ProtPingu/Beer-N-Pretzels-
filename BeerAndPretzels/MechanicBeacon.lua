@@ -1656,7 +1656,7 @@ companionCard:SetBackdropBorderColor(0.24, 0.58, 0.43, 0.95)
 companionCard.tavernCard = true
 local companionTitle = companionCard:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
 companionTitle:SetPoint("TOPLEFT", 10, -8)
-companionTitle:SetText("COMPANION APP  ·  OPEN SOURCE")
+companionTitle:SetText("COMPANION APP  ·  PUBLIC SOURCE")
 companionTitle:SetTextColor(0.52, 0.94, 0.76)
 local companionDetails = companionCard:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
 companionDetails:SetPoint("TOPLEFT", 10, -24)
