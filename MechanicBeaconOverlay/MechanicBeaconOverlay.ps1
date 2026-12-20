@@ -1,4 +1,4 @@
-param([switch]$SkipUpdate)
+﻿param([switch]$SkipUpdate, [switch]$CheckUpdate, [int]$ParentProcessId = 0)
 $ErrorActionPreference = 'Stop'
 $ErrorLog = Join-Path (Join-Path $env:APPDATA 'BeerAndPretzelsMechanicOverlay') 'startup-errors.log'
 trap {
@@ -15,7 +15,7 @@ trap {
 # new script parses, backs up the current files, installs, and relaunches.
 # Any failure (offline, bad hash, bad zip) is ignored and the current version runs.
 # ---------------------------------------------------------------------------
-$AppVersion        = '1.0.5'
+$AppVersion        = '1.0.7'
 $UpdateManifestUrl = 'https://raw.githubusercontent.com/ProtPingu/Beer-N-Pretzels-/main/MechanicBeaconOverlay/update.json'
 $settingsDir       = Join-Path $env:APPDATA 'BeerAndPretzelsMechanicOverlay'
 $settingsFile      = Join-Path $settingsDir 'settings.json'
@@ -28,20 +28,26 @@ function Test-UpdateAvailable {
 }
 
 function Invoke-SelfUpdate {
-    param([string]$ManifestUrl, [string]$CurrentVersion, [bool]$AskFirst)
+    param([string]$ManifestUrl, [string]$CurrentVersion, [bool]$AskFirst, [switch]$ManualCheck, [int]$ParentProcessId = 0)
     if ($ManifestUrl -like '*YOUR-USER*') { return }   # not configured yet
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $manifest = Invoke-RestMethod -Uri $ManifestUrl -UseBasicParsing -TimeoutSec 3
-        if (-not (Test-UpdateAvailable $CurrentVersion $manifest.version)) { return }
+        if (-not (Test-UpdateAvailable $CurrentVersion $manifest.version)) {
+            if ($ManualCheck) { [System.Windows.Forms.MessageBox]::Show("Mechanic Beacon is up to date (version $CurrentVersion).", 'Check for updates', 'OK', 'Information') | Out-Null }
+            return
+        }
         if ($manifest.url -notlike 'https://*' -or [string]::IsNullOrWhiteSpace($manifest.sha256)) { return }
 
         if ($AskFirst) {
             $notes = if ($manifest.notes) { "`r`n`r`n" + $manifest.notes } else { '' }
             $answer = [System.Windows.Forms.MessageBox]::Show(
-                "Raid Assist $($manifest.version) is available (you have $CurrentVersion).$notes`r`n`r`nUpdate now?",
+                "Raid Assist $($manifest.version) is available (you have $CurrentVersion).$notes`r`n`r`n" + $(if ($ManualCheck) { 'The companion will close and reopen to finish the update. ' } else { '' }) + 'Update now?',
                 'Raid Assist update', 'YesNo', 'Information')
-            if ($answer -ne 'Yes') { return }
+            if ($answer -ne 'Yes') {
+                if ($ManualCheck) { [System.Windows.Forms.MessageBox]::Show('Update cancelled. The current companion is still running.', 'Check for updates', 'OK', 'Information') | Out-Null }
+                return
+            }
         }
 
         $work = Join-Path ([IO.Path]::GetTempPath()) ('RaidAssistUpdate_' + [guid]::NewGuid().ToString('N'))
@@ -61,6 +67,16 @@ function Invoke-SelfUpdate {
             $parseErrors = $null; $tokens = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile($newScript.FullName, [ref]$tokens, [ref]$parseErrors)
             if ($parseErrors -and $parseErrors.Count -gt 0) { throw 'Downloaded script failed validation.' }
+
+            # Manual checks use a helper process. Close the live UI only after
+            # the package and script have passed validation.
+            if ($ManualCheck -and $ParentProcessId -gt 0) {
+                $parent = Get-Process -Id $ParentProcessId -ErrorAction SilentlyContinue
+                if ($parent) {
+                    if (-not $parent.CloseMainWindow()) { throw 'The companion window could not close for the update. No files were changed.' }
+                    if (-not $parent.WaitForExit(5000)) { throw 'The companion is still closing. No files were changed; try the update again.' }
+                }
+            }
 
             # Back up what is being replaced (keeps the 3 most recent backups).
             $backupRoot = Join-Path $PSScriptRoot '_backup'
@@ -86,12 +102,19 @@ function Invoke-SelfUpdate {
         exit 0
     } catch {
         # Never block startup because of an update problem.
+        if ($ManualCheck) {
+            [System.Windows.Forms.MessageBox]::Show("Could not check or install the update:`r`n$($_.Exception.Message)", 'Update check failed', 'OK', 'Warning') | Out-Null
+        }
     }
 }
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $autoUpdateEnabled = -not ($settings -and $settings.autoUpdate -eq $false)
+if ($CheckUpdate) {
+    Invoke-SelfUpdate -ManifestUrl $UpdateManifestUrl -CurrentVersion $AppVersion -AskFirst:$true -ManualCheck -ParentProcessId $ParentProcessId
+    exit 0
+}
 if (-not $SkipUpdate -and $autoUpdateEnabled) {
     Invoke-SelfUpdate -ManifestUrl $UpdateManifestUrl -CurrentVersion $AppVersion -AskFirst:(-not ($settings -and $settings.silentUpdate -eq $true))
 }
@@ -728,9 +751,9 @@ namespace MechanicBeaconOverlay {
             Label volumeLabel = new Label(); volumeLabel.Text = "Volume"; volumeLabel.Left = 122; volumeLabel.Top = 61; volumeLabel.Width = 52; volumeLabel.Height = 20; volumeLabel.ForeColor = Color.FromArgb(163, 183, 213); voiceCard.Controls.Add(volumeLabel);
             volumeUpDown = new NumericUpDown(); volumeUpDown.Left = 178; volumeUpDown.Top = 56; volumeUpDown.Width = 62; volumeUpDown.Minimum = 0; volumeUpDown.Maximum = 100; volumeUpDown.Value = 100; volumeUpDown.BackColor = Color.FromArgb(26, 35, 55); volumeUpDown.ForeColor = Color.FromArgb(239, 245, 255); volumeUpDown.ValueChanged += delegate { if (!restoringVoiceSettings) { ApplyVoiceSettings(); SaveVoiceSettings(); } }; voiceCard.Controls.Add(volumeUpDown);
             Label voiceHint = new Label(); voiceHint.Text = "SAPI5  /  eSpeak NG  /  Piper neural"; voiceHint.Left = 255; voiceHint.Top = 60; voiceHint.Width = 380; voiceHint.Height = 20; voiceHint.ForeColor = Color.FromArgb(83, 220, 213); voiceHint.Font = new Font("Segoe UI", 8, FontStyle.Regular); voiceCard.Controls.Add(voiceHint);
-            Button fightSummary = AddButton("Fight summary", 20, 806, 195, 38); fightSummary.Click += delegate { ShowFightSummary(); };
-            Button eventFeed = AddButton("Recent events", 238, 806, 195, 38); eventFeed.Click += delegate { ShowEventFeed(); };
-            Button reload = AddButton("Reload changes", 456, 806, 210, 38);
+            Button fightSummary = AddButton("Fight summary", 20, 806, 156, 38); fightSummary.Click += delegate { ShowFightSummary(); };
+            Button eventFeed = AddButton("Recent events", 180, 806, 156, 38); eventFeed.Click += delegate { ShowEventFeed(); };
+            Button reload = AddButton("Reload changes", 340, 806, 156, 38);
             reload.Click += delegate {
                 string scriptPath = Path.Combine(scriptRoot, "MechanicBeaconOverlay.ps1");
                 Process replacement = null;
@@ -752,6 +775,25 @@ namespace MechanicBeaconOverlay {
                 } catch (Exception ex) {
                     try { if (replacement != null && !replacement.HasExited && replacement.MainWindowHandle == IntPtr.Zero) replacement.Kill(); } catch { }
                     MessageBox.Show(this, "Could not reload the overlay:\r\n" + ex.Message, "Reload failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            };
+            Button checkUpdates = AddButton("Check for updates", 500, 806, 156, 38);
+            checkUpdates.Click += delegate {
+                try {
+                    string scriptPath = Path.Combine(scriptRoot, "MechanicBeaconOverlay.ps1");
+                    if (!File.Exists(scriptPath)) throw new FileNotFoundException("The companion script was not found.", scriptPath);
+                    ProcessStartInfo psi = new ProcessStartInfo("powershell.exe", "-NoLogo -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File \"" + scriptPath + "\" -CheckUpdate -ParentProcessId " + Process.GetCurrentProcess().Id);
+                    psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.WorkingDirectory = scriptRoot;
+                    Process updater = Process.Start(psi);
+                    if (updater == null) throw new InvalidOperationException("Windows did not start the update check.");
+                    eventStatus.Text = "Checking GitHub for companion updates...";
+                    System.Windows.Forms.Timer updateStatusTimer = new System.Windows.Forms.Timer(); updateStatusTimer.Interval = 500;
+                    updateStatusTimer.Tick += delegate {
+                        try { updater.Refresh(); if (updater.HasExited) { updateStatusTimer.Stop(); updateStatusTimer.Dispose(); if (!IsDisposed) eventStatus.Text = "Update check finished. See the update prompt for the result."; } } catch { updateStatusTimer.Stop(); updateStatusTimer.Dispose(); }
+                    };
+                    updateStatusTimer.Start();
+                } catch (Exception ex) {
+                    MessageBox.Show(this, "Could not start the update check:\r\n" + ex.Message, "Update check failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             };
             timerTick.Interval = 200; timerTick.Tick += delegate { UpdateTimer(); }; timerTick.Start();
@@ -783,7 +825,7 @@ namespace MechanicBeaconOverlay {
         }
         private Button AddButton(string text, int x, int y, int width, int height) {
             Button b = new Button(); b.Text = text; b.Left = x; b.Top = y; b.Width = width; b.Height = height; b.FlatStyle = FlatStyle.Flat; b.FlatAppearance.BorderColor = Color.FromArgb(65, 82, 103); b.FlatAppearance.MouseOverBackColor = Color.FromArgb(47, 67, 83); b.BackColor = Color.FromArgb(34, 45, 62); b.ForeColor = Color.FromArgb(238, 243, 249); b.Font = new Font("Segoe UI Semibold", 9, FontStyle.Bold);
-            if (text == "Test voice + alert" || text == "Fight summary") { b.BackColor = Color.FromArgb(35, 65, 79); b.FlatAppearance.BorderColor = Color.FromArgb(45, 205, 196); b.FlatAppearance.MouseOverBackColor = Color.FromArgb(43, 91, 105); }
+            if (text == "Test voice + alert" || text == "Fight summary" || text == "Check for updates") { b.BackColor = Color.FromArgb(35, 65, 79); b.FlatAppearance.BorderColor = Color.FromArgb(45, 205, 196); b.FlatAppearance.MouseOverBackColor = Color.FromArgb(43, 91, 105); }
             Color resting = b.BackColor, edge = b.FlatAppearance.BorderColor;
             b.FlatAppearance.BorderSize = 1;
             b.MouseEnter += delegate { b.BackColor = Color.FromArgb(34, 82, 99); b.FlatAppearance.BorderColor = Color.FromArgb(61, 235, 223); b.FlatAppearance.BorderSize = 2; };

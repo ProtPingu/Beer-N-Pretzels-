@@ -1,7 +1,7 @@
 @echo off
 setlocal
 
-rem Companion release 1.0.6; run at the same privilege level as WoW for chat input.
+rem Companion release 1.0.7; run at the same privilege level as WoW for chat input.
 where powershell.exe >nul 2>nul
 if errorlevel 1 (
   echo Windows PowerShell was not found. The companion needs Windows PowerShell 5.1.
