@@ -1,6 +1,6 @@
 {
-  "version": "1.1.2",
-  "url": "https://github.com/ProtPingu/Beer-N-Pretzels-/releases/download/v1.1.2/MechanicBeaconOverlay-1.1.2.zip",
-  "sha256": "2F33D9697F79534D7D393AAB9736ADA46BB7CE951C0B46BD78421952903184DB",
-  "notes": "Adds Scholomance callouts for Darkmaster Gandling and Lord Alexei Barov, local encounter pattern learning, OCR target reminders, and boss health phase callouts."
+  "version": "1.1.3",
+  "url": "https://github.com/ProtPingu/Beer-N-Pretzels-/releases/download/v1.1.3/MechanicBeaconOverlay-1.1.3.zip",
+  "sha256": "3A8299B3FBD8985F0D9103DAFC07B4F8E2BF4BCABF6F06C3A8A50247AB476579",
+  "notes": "Expanded local DBM and LittleWigs dungeon callout import; fixed R Skull marking; added Scholomance callouts."
 }
