@@ -11,7 +11,7 @@ Beer-N-Pretzels includes the **Beer And Pretzels** World of Warcraft addon and i
 ## Current versions
 
 - **Addon:** 2.8.24 (interface 16001)
-- **Windows companion:** 1.0.3
+- **Windows companion:** 1.0.4
 
 ## Install the addon
 
@@ -26,12 +26,12 @@ Version 2.8.24 adds a per-boss cooldown and reminder timeline, saved assignment 
 
 ## Start the Windows companion
 
-1. Download `MechanicBeaconOverlay-1.0.3.zip` from the [1.0.3 companion release](https://github.com/ProtPingu/Beer-N-Pretzels-/releases/tag/v1.0.3).
+1. Download `MechanicBeaconOverlay-1.0.4.zip` from the [1.0.4 companion release](https://github.com/ProtPingu/Beer-N-Pretzels-/releases/tag/v1.0.4).
 2. Extract the `MechanicBeaconOverlay` folder.
 3. Double-click `Start Mechanic Beacon Overlay.bat`.
 4. Enable Advanced Combat Logging in WoW, type `/combatlog`, and confirm the companion is watching the `Logs` folder.
 
-The companion offers spoken callouts, a click-through overlay, fight summaries with copy and text export, recent events, optional screen OCR, and local DBM/BigWigs import. Auto-type for dispel requests is off by default; when enabled, requests are typed into chat for review and are not sent automatically. See `MechanicBeaconOverlay/README.md` for details.
+The companion offers spoken callouts, a click-through overlay, fight summaries with copy and text export, recent events, optional screen OCR, and local DBM/BigWigs import. Auto-send for known dispel requests is off by default; when enabled, it sends to the selected Party, Raid, Say, or Yell channel. See `MechanicBeaconOverlay/README.md` for details.
 
 ## Rollback downloads
 
@@ -43,16 +43,16 @@ Previous addon and companion versions are retained on the GitHub releases page. 
 - Automatic marking remains unavailable because WoW requires a hardware click for protected raid-mark actions.
 - The Raid Route Planner remains disabled.
 
-## Version 2.8.24 and companion 1.0.3 patch notes
+## Version 2.8.24 and companion 1.0.4 patch notes
 
 ### Fixed
 
 - Repositioned Raid Plan controls so schedule status, the auto-start option, and encounter selector no longer overlap.
 - Shortened readiness prompts so their labels fit the panel.
 - Raised the raid marker bar above the settings screen and changed marker buttons to secure, click-triggered macros.
-- Improved companion game-window focus checking before it types dispel requests.
+- Improved companion game-window focus checking before dispel chat messages.
 
 ### Added
 
-- Dispel requests now remain in the selected chat input for review; they are not sent automatically.
+- Added opt-in automatic sending for known dispel requests to the selected chat channel, with a four-second cooldown. It remains off by default.
 - Kept the Raid Route Planner disabled. Automatic raid marking remains blocked by WoW protected-action rules; markers must be clicked.

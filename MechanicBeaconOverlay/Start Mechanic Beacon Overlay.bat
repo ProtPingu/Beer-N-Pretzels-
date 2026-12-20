@@ -1,7 +1,7 @@
 @echo off
 setlocal
 
-rem Companion release 1.0.3; PowerShell STA is required for safe chat-box typing.
+rem Companion release 1.0.4; PowerShell STA is required for chat input.
 
 rem Require elevation every time this launcher starts.
 fltmc >nul 2>&1

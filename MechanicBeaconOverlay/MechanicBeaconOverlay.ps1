@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 # new script parses, backs up the current files, installs, and relaunches.
 # Any failure (offline, bad hash, bad zip) is ignored and the current version runs.
 # ---------------------------------------------------------------------------
-$AppVersion        = '1.0.3'
+$AppVersion        = '1.0.4'
 $UpdateManifestUrl = 'https://raw.githubusercontent.com/ProtPingu/Beer-N-Pretzels-/main/MechanicBeaconOverlay/update.json'
 $settingsDir       = Join-Path $env:APPDATA 'BeerAndPretzelsMechanicOverlay'
 $settingsFile      = Join-Path $settingsDir 'settings.json'
@@ -238,16 +238,17 @@ namespace MechanicBeaconOverlay {
                 string channel = dispelChannelBox.SelectedItem != null ? dispelChannelBox.SelectedItem.ToString() : "Party";
                 string slash = channel == "Raid" ? "/raid " : channel == "Say" ? "/say " : channel == "Yell" ? "/yell " : "/party ";
                 string fullMessage = slash + "Need " + dispelType + " dispel: " + spellName;
-                // Clear an open chat line without sending it, then leave the suggested request
-                // in a fresh chat input so the player can review and send it manually.
+                // Clear any open chat draft, then open a fresh line for the opt-in request.
                 SendKeys.SendWait("{ESC}");
                 System.Threading.Thread.Sleep(60);
                 SendKeys.SendWait("{ENTER}");
                 System.Threading.Thread.Sleep(100);
                 SendKeys.SendWait(EscapeForSendKeys(fullMessage));
+                System.Threading.Thread.Sleep(80);
+                SendKeys.SendWait("{ENTER}");
                 lastDispelChatMessage = now;
-                eventStatus.Text = "Dispel request typed in " + channel.ToLowerInvariant() + " chat. Review and press Enter to send: " + spellName;
-            } catch (Exception ex) { eventStatus.Text = "Dispel auto-type failed: " + ex.Message; }
+                eventStatus.Text = "Sent dispel request to " + channel.ToLowerInvariant() + " chat: " + spellName;
+            } catch (Exception ex) { eventStatus.Text = "Dispel auto-send failed: " + ex.Message; }
         }
 
 
@@ -445,10 +446,10 @@ namespace MechanicBeaconOverlay {
             screenWatch = new CheckBox(); screenWatch.Text = "Screen watch (OCR)   /   read visible mechanic spell names"; screenWatch.Left = 22; screenWatch.Top = 560; screenWatch.Width = 680; screenWatch.Height = 26; screenWatch.ForeColor = Color.FromArgb(179, 202, 218); screenWatch.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(screenWatch);
             screenTimer = new Timer(); screenTimer.Interval = 2200; screenTimer.Tick += delegate { if (screenWatch.Checked) ScanScreen(); }; screenTimer.Start();
             personalDebuffWatch = new CheckBox(); personalDebuffWatch.Text = "Speak each debuff applied to my character"; personalDebuffWatch.Left = 22; personalDebuffWatch.Top = 592; personalDebuffWatch.Width = 680; personalDebuffWatch.Height = 26; personalDebuffWatch.Checked = true; personalDebuffWatch.ForeColor = Color.FromArgb(221, 177, 151); personalDebuffWatch.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(personalDebuffWatch);
-            autoTypeDispelWatch = new CheckBox(); autoTypeDispelWatch.Text = "Auto-type dispel/cure request in chat for known debuffs"; autoTypeDispelWatch.Left = 22; autoTypeDispelWatch.Top = 622; autoTypeDispelWatch.Width = 430; autoTypeDispelWatch.Height = 26; autoTypeDispelWatch.ForeColor = Color.FromArgb(231, 237, 245); Controls.Add(autoTypeDispelWatch);
+            autoTypeDispelWatch = new CheckBox(); autoTypeDispelWatch.Text = "Auto-send known dispel requests to chat"; autoTypeDispelWatch.Left = 22; autoTypeDispelWatch.Top = 622; autoTypeDispelWatch.Width = 430; autoTypeDispelWatch.Height = 26; autoTypeDispelWatch.ForeColor = Color.FromArgb(231, 237, 245); Controls.Add(autoTypeDispelWatch);
             Label dispelChannelLabel = new Label(); dispelChannelLabel.Text = "Chat:"; dispelChannelLabel.Left = 462; dispelChannelLabel.Top = 625; dispelChannelLabel.Width = 36; dispelChannelLabel.Height = 20; dispelChannelLabel.ForeColor = Color.FromArgb(163, 179, 198); Controls.Add(dispelChannelLabel);
             dispelChannelBox = new ComboBox(); dispelChannelBox.Left = 500; dispelChannelBox.Top = 621; dispelChannelBox.Width = 110; dispelChannelBox.DropDownStyle = ComboBoxStyle.DropDownList; dispelChannelBox.Items.AddRange(new object[] { "Party", "Raid", "Say", "Yell" }); dispelChannelBox.SelectedIndex = 0; Controls.Add(dispelChannelBox);
-            Label dispelHint = new Label(); dispelHint.Text = "Requires the WoW window to exist; it is briefly focused and your normal keybind opens chat."; dispelHint.Left = 22; dispelHint.Top = 646; dispelHint.Width = 680; dispelHint.Height = 18; dispelHint.ForeColor = Color.FromArgb(140, 158, 180); dispelHint.Font = new Font("Segoe UI", 7.5f); Controls.Add(dispelHint);
+            Label dispelHint = new Label(); dispelHint.Text = "Opt-in: sends to the selected channel; requires WoW to be open and takes focus briefly (4-second cooldown)."; dispelHint.Left = 22; dispelHint.Top = 646; dispelHint.Width = 680; dispelHint.Height = 18; dispelHint.ForeColor = Color.FromArgb(140, 158, 180); dispelHint.Font = new Font("Segoe UI", 7.5f); Controls.Add(dispelHint);
             Label voiceLabel = new Label(); voiceLabel.Text = "Voice:"; voiceLabel.Left = 22; voiceLabel.Top = 672; voiceLabel.Width = 46; voiceLabel.Height = 20; voiceLabel.ForeColor = Color.FromArgb(163, 179, 198); Controls.Add(voiceLabel);
             voiceBox = new ComboBox(); voiceBox.Left = 70; voiceBox.Top = 668; voiceBox.Width = 300; voiceBox.DropDownStyle = ComboBoxStyle.DropDownList; voiceBox.SelectedIndexChanged += delegate { ApplyVoiceSettings(); SaveVoiceSettings(); }; Controls.Add(voiceBox);
             Button refreshVoices = AddButton("Refresh voices", 380, 666, 125, 30); refreshVoices.Click += delegate { RefreshVoiceList(); };
