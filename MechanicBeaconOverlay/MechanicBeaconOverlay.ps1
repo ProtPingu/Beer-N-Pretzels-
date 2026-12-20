@@ -1173,8 +1173,15 @@ namespace MechanicBeaconOverlay {
             note = null;
             if (String.IsNullOrWhiteSpace(spell)) return false;
             if (importedNotes.TryGetValue((boss ?? "") + "|" + spell, out note)) return true;
-            string key = "*|" + spell;
-            return importedNotes.TryGetValue(key, out note);
+            string liveBoss = Regex.Replace((boss ?? "").ToLowerInvariant(), "[^a-z0-9]", "");
+            if (liveBoss.Length < 5) return false;
+            foreach (KeyValuePair<string, string> entry in importedNotes) {
+                int split = entry.Key.LastIndexOf('|');
+                if (split <= 0 || !String.Equals(entry.Key.Substring(split + 1), spell, StringComparison.OrdinalIgnoreCase)) continue;
+                string moduleBoss = entry.Key.Substring(0, split);
+                if (liveBoss == moduleBoss || (moduleBoss.Length >= 6 && liveBoss.Contains(moduleBoss)) || (liveBoss.Length >= 6 && moduleBoss.Contains(liveBoss))) { note = entry.Value; return true; }
+            }
+            return false;
         }
         private void Alert(string title, string note) {
             overlay.ShowCallout(title, note);
@@ -1388,7 +1395,9 @@ namespace MechanicBeaconOverlay {
                             foreach (Match m in Regex.Matches(source, @"New(?:SpecialWarning|Spell|Target|Cast)[A-Za-z]*\s*\(\s*(?<id>\d{3,})")) ids.Add(m.Groups["id"].Value);
                             foreach (Match m in Regex.Matches(source, @"(?:Message|TargetMessage)\s*\(\s*(?<id>\d{3,})")) ids.Add(m.Groups["id"].Value);
                             foreach (string id in ids) {
-                                string key = "*|" + id;
+                                string moduleBoss = Regex.Replace(boss.ToLowerInvariant(), "[^a-z0-9]", "");
+                                if (moduleBoss.Length < 5) continue;
+                                string key = moduleBoss + "|" + id;
                                 if (!found.ContainsKey(key)) { found[key] = "Dungeon mechanic found in installed " + folder + " module " + boss + ". Follow the spell warning; interrupt the cast or move from the effect as your role requires."; imported++; }
                             }
                         }
