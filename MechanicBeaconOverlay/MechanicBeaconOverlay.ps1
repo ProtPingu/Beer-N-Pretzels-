@@ -15,7 +15,7 @@ trap {
 # new script parses, backs up the current files, installs, and relaunches.
 # Any failure (offline, bad hash, bad zip) is ignored and the current version runs.
 # ---------------------------------------------------------------------------
-$AppVersion        = '1.1.3'
+$AppVersion        = '1.1.4'
 $UpdateManifestUrl = 'https://raw.githubusercontent.com/ProtPingu/Beer-N-Pretzels-/main/MechanicBeaconOverlay/update.json'
 $settingsDir       = Join-Path $env:APPDATA 'BeerAndPretzelsMechanicOverlay'
 $settingsFile      = Join-Path $settingsDir 'settings.json'
@@ -1394,6 +1394,9 @@ namespace MechanicBeaconOverlay {
                             foreach (Match m in Regex.Matches(source, @":Log\s*\(\s*""SPELL_[^""]+""\s*,\s*""[^""]+""\s*,\s*(?<id>\d{3,})")) ids.Add(m.Groups["id"].Value);
                             foreach (Match m in Regex.Matches(source, @"New(?:SpecialWarning|Spell|Target|Cast)[A-Za-z]*\s*\(\s*(?<id>\d{3,})")) ids.Add(m.Groups["id"].Value);
                             foreach (Match m in Regex.Matches(source, @"(?:Message|TargetMessage)\s*\(\s*(?<id>\d{3,})")) ids.Add(m.Groups["id"].Value);
+                            foreach (Match m in Regex.Matches(source, @"args\s*:\s*IsSpell\s*\((?<args>[^)]*)\)")) foreach (Match id in Regex.Matches(m.Groups["args"].Value, @"\b\d{3,}\b")) ids.Add(id.Value);
+                            foreach (Match m in Regex.Matches(source, @"(?:args\.)?spellId\s*==\s*(?<id>\d{3,})")) ids.Add(m.Groups["id"].Value);
+                            foreach (Match m in Regex.Matches(source, @"\bspellId\s*=\s*(?<id>\d{3,})")) ids.Add(m.Groups["id"].Value);
                             foreach (string id in ids) {
                                 string moduleBoss = Regex.Replace(boss.ToLowerInvariant(), "[^a-z0-9]", "");
                                 if (moduleBoss.Length < 5) continue;

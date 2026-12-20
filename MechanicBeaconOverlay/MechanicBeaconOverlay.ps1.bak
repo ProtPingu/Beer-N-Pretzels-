@@ -15,7 +15,7 @@ trap {
 # new script parses, backs up the current files, installs, and relaunches.
 # Any failure (offline, bad hash, bad zip) is ignored and the current version runs.
 # ---------------------------------------------------------------------------
-$AppVersion        = '1.1.2'
+$AppVersion        = '1.1.4'
 $UpdateManifestUrl = 'https://raw.githubusercontent.com/ProtPingu/Beer-N-Pretzels-/main/MechanicBeaconOverlay/update.json'
 $settingsDir       = Join-Path $env:APPDATA 'BeerAndPretzelsMechanicOverlay'
 $settingsFile      = Join-Path $settingsDir 'settings.json'
@@ -755,7 +755,7 @@ namespace MechanicBeaconOverlay {
             Label listHint = new Label(); listHint.Text = "Browse installed callouts and patterns learned from boss casts."; listHint.Left = 225; listHint.Top = 488; listHint.Width = 450; listHint.Height = 24; listHint.ForeColor = Color.FromArgb(155, 174, 205); listHint.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(listHint);
             Button importRaidMods = AddButton("Import DBM / BigWigs", 20, 530, 230, 36);
             importRaidMods.Click += delegate { ImportRaidHelpers(); };
-            Label importHint = new Label(); importHint.Text = "Scans your installed raid modules."; importHint.Left = 265; importHint.Top = 538; importHint.Width = 410; importHint.Height = 22; importHint.ForeColor = Color.FromArgb(155, 174, 205); importHint.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(importHint);
+            Label importHint = new Label(); importHint.Text = "Scans installed DBM / LittleWigs dungeon callouts."; importHint.Left = 265; importHint.Top = 538; importHint.Width = 410; importHint.Height = 22; importHint.ForeColor = Color.FromArgb(155, 174, 205); importHint.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(importHint);
             screenWatch = new CheckBox(); screenWatch.Text = "Screen watch (OCR)   /   read mechanic names and boss health phases"; screenWatch.Left = 22; screenWatch.Top = 578; screenWatch.Width = 650; screenWatch.Height = 26; screenWatch.ForeColor = Color.FromArgb(163, 179, 198); screenWatch.Font = new Font("Segoe UI", 9, FontStyle.Regular); screenWatch.CheckedChanged += delegate { screenWatch.ForeColor = screenWatch.Checked ? Color.FromArgb(122, 218, 196) : Color.FromArgb(163, 179, 198); }; Controls.Add(screenWatch);
             screenTimer = new Timer(); screenTimer.Interval = 2200; screenTimer.Tick += delegate { if (screenWatch.Checked) ScanScreen(); }; screenTimer.Start();
             personalDebuffWatch = new CheckBox(); personalDebuffWatch.Text = "Speak each debuff applied to my character"; personalDebuffWatch.Left = 22; personalDebuffWatch.Top = 616; personalDebuffWatch.Width = 650; personalDebuffWatch.Height = 26; personalDebuffWatch.Checked = true; personalDebuffWatch.ForeColor = Color.FromArgb(122, 218, 196); personalDebuffWatch.Font = new Font("Segoe UI", 9, FontStyle.Regular); personalDebuffWatch.CheckedChanged += delegate { personalDebuffWatch.ForeColor = personalDebuffWatch.Checked ? Color.FromArgb(122, 218, 196) : Color.FromArgb(163, 179, 198); }; Controls.Add(personalDebuffWatch);
@@ -1142,7 +1142,7 @@ namespace MechanicBeaconOverlay {
             Dictionary<string, string> bossNotes;
             string note;
             if (!notes.TryGetValue(boss, out bossNotes) || !bossNotes.TryGetValue(spell, out note)) {
-                if (!TryNamedNote(boss, spellName, out note) && !importedNotes.TryGetValue(boss + "|" + spell, out note)) return;
+                if (!TryNamedNote(boss, spellName, out note) && !TryImportedNote(boss, spell, out note)) return;
             }
             if (!encounterActive && fightStarted == DateTime.MinValue) { currentEncounter = boss; fightStarted = DateTime.UtcNow; encounterActive = true; }
             string key = boss + "|" + (String.IsNullOrWhiteSpace(spell) ? spellName : spell);
@@ -1168,6 +1168,20 @@ namespace MechanicBeaconOverlay {
             else if (key == "valdrus blackthorne") profile = "The Wild King";
             else if (key == "ravus" || key == "darlissa") profile = "Ravus and Darlissa";
             return profile != null && namedNotes.TryGetValue(profile, out byName) && byName.TryGetValue(spellName, out note);
+        }
+        private bool TryImportedNote(string boss, string spell, out string note) {
+            note = null;
+            if (String.IsNullOrWhiteSpace(spell)) return false;
+            if (importedNotes.TryGetValue((boss ?? "") + "|" + spell, out note)) return true;
+            string liveBoss = Regex.Replace((boss ?? "").ToLowerInvariant(), "[^a-z0-9]", "");
+            if (liveBoss.Length < 5) return false;
+            foreach (KeyValuePair<string, string> entry in importedNotes) {
+                int split = entry.Key.LastIndexOf('|');
+                if (split <= 0 || !String.Equals(entry.Key.Substring(split + 1), spell, StringComparison.OrdinalIgnoreCase)) continue;
+                string moduleBoss = entry.Key.Substring(0, split);
+                if (liveBoss == moduleBoss || (moduleBoss.Length >= 6 && liveBoss.Contains(moduleBoss)) || (liveBoss.Length >= 6 && moduleBoss.Contains(liveBoss))) { note = entry.Value; return true; }
+            }
+            return false;
         }
         private void Alert(string title, string note) {
             overlay.ShowCallout(title, note);
@@ -1359,22 +1373,35 @@ namespace MechanicBeaconOverlay {
             string addons = Path.GetDirectoryName(Path.GetDirectoryName(addonBox.Text.Trim()));
             if (String.IsNullOrWhiteSpace(addons) || !Directory.Exists(addons)) { status.Text = "Could not find the installed WoW AddOns folder."; return; }
             importingRaidHelpers = true;
-            status.Text = "Scanning installed DBM / BigWigs raid modules in the background...";
+            status.Text = "Scanning installed DBM and LittleWigs dungeon libraries in the background...";
             System.Threading.ThreadPool.QueueUserWorkItem(delegate {
                 Dictionary<string, string> found = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 int imported = 0;
                 try {
-                    foreach (string folder in new string[] { "BigWigs_Forever", "DBM-Raids-Forever" }) {
-                        string root = Path.Combine(addons, folder); if (!Directory.Exists(root)) continue;
+                    List<string> roots = new List<string>();
+                    foreach (string dir in Directory.GetDirectories(addons)) {
+                        string name = Path.GetFileName(dir);
+                        if (name.StartsWith("DBM-Party-", StringComparison.OrdinalIgnoreCase) || name.StartsWith("DBM-Raids-", StringComparison.OrdinalIgnoreCase) || name.StartsWith("LittleWigs", StringComparison.OrdinalIgnoreCase) || name.StartsWith("BigWigs_", StringComparison.OrdinalIgnoreCase)) roots.Add(dir);
+                    }
+                    foreach (string root in roots) {
+                        string folder = Path.GetFileName(root);
                         foreach (string file in Directory.GetFiles(root, "*.lua", SearchOption.AllDirectories)) {
+                            if (file.IndexOf("localization.", StringComparison.OrdinalIgnoreCase) >= 0 || file.IndexOf("\\Locales\\", StringComparison.OrdinalIgnoreCase) >= 0 || file.IndexOf("\\Options", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                             string source; try { source = File.ReadAllText(file, Encoding.UTF8); } catch { continue; }
                             string boss = FindModuleBoss(file, source); if (boss == null) continue;
                             HashSet<string> ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                            foreach (Match m in Regex.Matches(source, @"(?im)^\s*(?:\{\s*)?(?<id>\d{4,})(?:\s*,|\s*\})[^\r\n]*--\s*(?<spell>[A-Za-z][A-Za-z '\-]{2,})")) ids.Add(m.Groups["id"].Value);
-                            foreach (Match m in Regex.Matches(source, @"NewSpecialWarning[A-Za-z]+\s*\(\s*(?<id>\d{4,})")) ids.Add(m.Groups["id"].Value);
+                            foreach (Match m in Regex.Matches(source, @"""SPELL_[A-Z_]+\s+(?<id>\d{3,})""")) ids.Add(m.Groups["id"].Value);
+                            foreach (Match m in Regex.Matches(source, @":Log\s*\(\s*""SPELL_[^""]+""\s*,\s*""[^""]+""\s*,\s*(?<id>\d{3,})")) ids.Add(m.Groups["id"].Value);
+                            foreach (Match m in Regex.Matches(source, @"New(?:SpecialWarning|Spell|Target|Cast)[A-Za-z]*\s*\(\s*(?<id>\d{3,})")) ids.Add(m.Groups["id"].Value);
+                            foreach (Match m in Regex.Matches(source, @"(?:Message|TargetMessage)\s*\(\s*(?<id>\d{3,})")) ids.Add(m.Groups["id"].Value);
+                            foreach (Match m in Regex.Matches(source, @"args\s*:\s*IsSpell\s*\((?<args>[^)]*)\)")) foreach (Match id in Regex.Matches(m.Groups["args"].Value, @"\b\d{3,}\b")) ids.Add(id.Value);
+                            foreach (Match m in Regex.Matches(source, @"(?:args\.)?spellId\s*==\s*(?<id>\d{3,})")) ids.Add(m.Groups["id"].Value);
+                            foreach (Match m in Regex.Matches(source, @"\bspellId\s*=\s*(?<id>\d{3,})")) ids.Add(m.Groups["id"].Value);
                             foreach (string id in ids) {
-                                string key = boss + "|" + id;
-                                if (!found.ContainsKey(key)) { found[key] = "Imported " + folder + " mechanic. Follow the matching raid-helper alert for spell " + id + "."; imported++; }
+                                string moduleBoss = Regex.Replace(boss.ToLowerInvariant(), "[^a-z0-9]", "");
+                                if (moduleBoss.Length < 5) continue;
+                                string key = moduleBoss + "|" + id;
+                                if (!found.ContainsKey(key)) { found[key] = "Dungeon mechanic found in installed " + folder + " module " + boss + ". Follow the spell warning; interrupt the cast or move from the effect as your role requires."; imported++; }
                             }
                         }
                     }
@@ -1383,7 +1410,7 @@ namespace MechanicBeaconOverlay {
                 try { BeginInvoke((MethodInvoker)delegate {
                     importedNotes.Clear(); foreach (KeyValuePair<string, string> entry in found) importedNotes[entry.Key] = entry.Value;
                     importingRaidHelpers = false;
-                    status.Text = imported > 0 ? "Imported " + imported + " DBM / BigWigs spell callouts from installed Forever raid modules." : "No readable DBM / BigWigs Forever raid callouts found.";
+                    status.Text = imported > 0 ? "Imported " + imported + " spell alerts from installed DBM / LittleWigs dungeon modules and local libraries." : "No readable DBM / LittleWigs dungeon alerts found.";
                 }); } catch { }
             });
         }
@@ -1395,7 +1422,11 @@ namespace MechanicBeaconOverlay {
             string moduleName = Regex.Replace(Path.GetFileNameWithoutExtension(file).ToLowerInvariant(), "[^a-z0-9]", "");
             if ((normalized.Length >= 6 && compactText.Contains(normalized)) || (moduleName.Length >= 5 && normalized.StartsWith(moduleName, StringComparison.OrdinalIgnoreCase))) return boss;
             }
-            return null;
+            Match dbm = Regex.Match(source, @"DBM:NewMod\s*\(\s*""(?<name>[^""]+)""");
+            if (dbm.Success) return dbm.Groups["name"].Value;
+            Match bigwigs = Regex.Match(source, @"BigWigs:NewBoss\s*\(\s*""(?<name>[^""]+)""");
+            if (bigwigs.Success) return bigwigs.Groups["name"].Value;
+            return Path.GetFileNameWithoutExtension(file);
         }
     }
 }

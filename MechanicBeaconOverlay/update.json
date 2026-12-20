@@ -1,6 +1,6 @@
 {
-  "version": "1.1.3",
-  "url": "https://github.com/ProtPingu/Beer-N-Pretzels-/releases/download/v1.1.3/MechanicBeaconOverlay-1.1.3.zip",
-  "sha256": "D1C3C0F29B28B430B35D377396CC3446C78F003032F387DCE1C34BAA4CF119D2",
-  "notes": "Expanded local DBM and LittleWigs dungeon callout import with boss-scoped matching; fixed R Skull marking; added Scholomance callouts."
+  "version": "1.1.4",
+  "url": "https://github.com/ProtPingu/Beer-N-Pretzels-/releases/download/v1.1.4/MechanicBeaconOverlay-1.1.4.zip",
+  "sha256": "E77296E8AAB7BC5CAC061A9CDB839266EDDA8688DB125C8D7D8635CAFD8DB71C",
+  "notes": "Expands local DBM and BigWigs/LittleWigs spell pattern extraction; matches callouts by boss; includes R Skull fix and Scholomance callouts."
 }
