@@ -1,6 +1,6 @@
 ﻿# Raid Assist Companion
 
-Windows helper for WoW Forever: reads the game's `WoWCombatLog*.txt`, speaks supported mechanic callouts, displays an overlay, and uses optional Tesseract OCR to match visible spell names against the installed raid profiles.
+Windows helper for WoW Forever: reads the game's `WoWCombatLog*.txt`, speaks supported mechanic callouts, displays an overlay, and uses optional Tesseract OCR to match visible spell names and boss health phases against the installed raid profiles.
 
 The companion scans installed `DBM-Raids-Forever` and `BigWigs_Forever` Lua modules for mechanic spell IDs at startup in the background; **IMPORT DBM / BIGWIGS** rescans them on demand. Keep those raid modules updated with your WoW addon manager to refresh this local source. The import does not fetch or interpret guide pages or videos. Use **VIEW MECHANICS** to browse the loaded spell-name tips and imported callouts.
 
@@ -10,7 +10,15 @@ The companion follows the most recently modified `WoWCombatLog*.txt` file. For a
 
 The selected speech voice, rate, and volume are saved per Windows user in `%APPDATA%\BeerAndPretzelsMechanicOverlay\voice.txt` and restored at launch. Voice list refreshes preserve the saved choice if that voice is temporarily unavailable. After replacing companion files, use **RELOAD CHANGES** to start the updated script; the current window stays open if the replacement window fails to start.
 
-Screen watch is optional and off by default. It captures the primary display every 2.2 seconds and runs Tesseract OCR; use windowed or borderless mode. It can miss small or fast text and may match unrelated visible text.
+Screen watch is optional and off by default. It captures the primary display every 2.2 seconds and runs Tesseract OCR; use windowed or borderless mode. It can miss small or fast text and may match unrelated visible text. When the boss name and health percentage are visible, it calls known phase thresholds for Onyxia (65%, 40%), Elder Tangleclaw (30%), The Wild King (60%, 45%), and the Time-Lost Battalion (45%). OCR mechanic notes require both the profile boss name and mechanic name to be visible, avoiding matches from unrelated alias and loot tables. If OCR detects a changed target name next to a health percentage, it reminds you to press R in WoW to mark the target Skull. Tesseract OCR must be installed for screen and boss health watching.
+
+## Scholomance
+
+The companion includes two verified Scholomance callouts from the installed DBM Party modules: Darkmaster Gandling's Shadow Portal (spell 17950) and Lord Alexei Barov's Veil of Shadow (spell 17820). The other installed Scholomance DBM files currently contain no active warning definitions.
+
+## Locally learned encounter patterns
+
+During watched fights, the companion records cast observations for bosses in the installed mechanic data. It keeps local counts, repeat intervals, and recurring spell-to-spell orderings in `%APPDATA%\BeerAndPretzelsMechanicOverlay\learned-patterns.tsv`; it does not upload combat logs. Open **View mechanics** to see learned observations alongside the installed notes. Learned entries are observations and timing patterns, not verified strategy instructions. Timestamps and sequence gaps can vary with phases, targets, and log coverage.
 
 Additional live combat tools: the companion tracks fight starts/ends, damage and healing event counts, interrupts, deaths, and personal debuffs. **SPEAK EVERY DEBUFF APPLIED TO MY CHARACTER** is on by default and repeats an identical debuff at most once every 18 seconds. **FIGHT SUMMARY** and **RECENT EVENTS** show the current or last encounter telemetry. The main window scrolls on shorter displays.
 

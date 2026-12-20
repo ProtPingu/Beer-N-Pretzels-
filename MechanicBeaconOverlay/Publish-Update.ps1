@@ -15,7 +15,7 @@ New-Item -ItemType Directory $stage | Out-Null
 $script = Get-Content (Join-Path $here 'MechanicBeaconOverlay.ps1') -Raw
 $script = $script -replace "\`$AppVersion\s*=\s*'[^']*'", "`$AppVersion        = '$Version'"
 [IO.File]::WriteAllText((Join-Path $stage 'MechanicBeaconOverlay.ps1'), $script, (New-Object Text.UTF8Encoding($true)))
-foreach ($f in 'PretzelWatermark-preview.png','README.md','DispellableDebuffs.tsv','Start Mechanic Beacon Overlay.bat','Install Piper Voices.bat','Install WoW DBM and LittleWigs Voices.bat') { if (Test-Path (Join-Path $here $f)) { Copy-Item (Join-Path $here $f) $stage } }
+foreach ($f in 'PretzelWatermark-preview.png','README.md','DispellableDebuffs.tsv','MechanicBeaconCombatData.tsv','Start Mechanic Beacon Overlay.bat','Install Piper Voices.bat','Install WoW DBM and LittleWigs Voices.bat') { if (Test-Path (Join-Path $here $f)) { Copy-Item (Join-Path $here $f) $stage } }
 
 $zip = Join-Path $here "MechanicBeaconOverlay-$Version.zip"
 if (Test-Path $zip) { Remove-Item $zip }

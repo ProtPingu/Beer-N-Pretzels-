@@ -1,4 +1,4 @@
-﻿param([switch]$SkipUpdate, [switch]$CheckUpdate, [int]$ParentProcessId = 0)
+param([switch]$SkipUpdate, [switch]$CheckUpdate, [int]$ParentProcessId = 0)
 $ErrorActionPreference = 'Stop'
 $ErrorLog = Join-Path (Join-Path $env:APPDATA 'BeerAndPretzelsMechanicOverlay') 'startup-errors.log'
 trap {
@@ -15,7 +15,7 @@ trap {
 # new script parses, backs up the current files, installs, and relaunches.
 # Any failure (offline, bad hash, bad zip) is ignored and the current version runs.
 # ---------------------------------------------------------------------------
-$AppVersion        = '1.0.7'
+$AppVersion        = '1.1.2'
 $UpdateManifestUrl = 'https://raw.githubusercontent.com/ProtPingu/Beer-N-Pretzels-/main/MechanicBeaconOverlay/update.json'
 $settingsDir       = Join-Path $env:APPDATA 'BeerAndPretzelsMechanicOverlay'
 $settingsFile      = Join-Path $settingsDir 'settings.json'
@@ -188,6 +188,18 @@ namespace MechanicBeaconOverlay {
     }
 
     public sealed class ControlWindow : Form {
+        private sealed class LearnedPattern {
+            public string Boss = "", SpellId = "", SpellName = "";
+            public int Count, IntervalSamples;
+            public double MeanInterval, MinInterval, MaxInterval;
+            public long LastSeenTicks;
+        }
+        private sealed class LearnedTransition {
+            public string Boss = "", FromSpellId = "", ToSpellId = "", ToSpellName = "";
+            public int Count;
+            public double MeanGap, MinGap, MaxGap;
+            public long LastSeenTicks;
+        }
         private readonly TextBox folderBox;
         private readonly TextBox addonBox;
         private readonly Label status;
@@ -195,6 +207,13 @@ namespace MechanicBeaconOverlay {
         private readonly Label characterStatus;
         private readonly Button startButton;
         private readonly string savedNameFile;
+        private readonly string learnedPatternFile;
+        private readonly Dictionary<string, LearnedPattern> learnedPatterns = new Dictionary<string, LearnedPattern>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, LearnedTransition> learnedTransitions = new Dictionary<string, LearnedTransition>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> lastLearnedSpellAt = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> lastLearnedSpellByBoss = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private DateTime lastLearnedPatternSave = DateTime.MinValue;
+        private readonly object learnedPatternLock = new object();
         private string detectedPlayer = "";
         private readonly Timer pollTimer;
         private readonly Timer screenTimer;
@@ -241,9 +260,12 @@ namespace MechanicBeaconOverlay {
         private bool importingRaidHelpers;
         private string currentEncounter = "No encounter detected";
         private readonly Dictionary<string, string> screenNotes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> seenHealthPhaseTriggers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly object healthPhaseLock = new object();
         private readonly Dictionary<string, Dictionary<string, string>> namedNotes = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> importedNotes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private DateTime lastScreenAlert = DateTime.MinValue;
+        private string lastOcrTargetName = "";
         private volatile bool screenBusy;
         private string activeFile = "";
         private long combatEventsRead;
@@ -674,11 +696,12 @@ namespace MechanicBeaconOverlay {
             Width = Math.Min(730, Screen.PrimaryScreen.WorkingArea.Width - 12);
             Height = Math.Min(820, Screen.PrimaryScreen.WorkingArea.Height - 12);
             AutoScroll = true;
-            AutoScrollMinSize = new Size(680, 846);
+            AutoScrollMinSize = new Size(680, 934);
             TopMost = false;
             BackColor = Color.FromArgb(15, 21, 31); ForeColor = Color.FromArgb(231, 237, 245);
             overlay = new AlertOverlay();
             savedNameFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BeerAndPretzelsMechanicOverlay\\character.txt");
+            learnedPatternFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BeerAndPretzelsMechanicOverlay\\learned-patterns.tsv");
             voiceSettingsFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BeerAndPretzelsMechanicOverlay\\voice.txt");
             espeakPathFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BeerAndPretzelsMechanicOverlay\\espeak-path.txt");
             scriptRoot = Path.GetDirectoryName(logoFile) ?? "";
@@ -724,36 +747,36 @@ namespace MechanicBeaconOverlay {
             hide.Click += delegate { overlay.Hide(); };
             Button test = AddButton("Test voice + alert", 486, 366, 194, 42);
             test.Click += delegate { Alert("Overlay test", "Spread out and watch for the next mechanic."); status.Text = "Voice and overlay test shown."; };
-            Label ocrInfo = new Label(); ocrInfo.Text = "Want screen-based raid tips? Install the optional Tesseract OCR engine."; ocrInfo.Left = 22; ocrInfo.Top = 426; ocrInfo.Width = 480; ocrInfo.Height = 28; ocrInfo.ForeColor = Color.FromArgb(155, 174, 205); ocrInfo.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(ocrInfo);
-            Button ocrInstall = AddButton("Get OCR engine", 520, 419, 160, 38);
+            Label ocrInfo = new Label(); ocrInfo.Text = "OCR can call known boss HP phases when the boss name and health percent are visible."; ocrInfo.Left = 22; ocrInfo.Top = 432; ocrInfo.Width = 480; ocrInfo.Height = 34; ocrInfo.ForeColor = Color.FromArgb(155, 174, 205); ocrInfo.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(ocrInfo);
+            Button ocrInstall = AddButton("Get OCR engine", 520, 426, 160, 38);
             ocrInstall.Click += delegate { MessageBox.Show("Tesseract OCR enables screen text recognition for optional raid tips. Download and install the Windows 64-bit build from the UB Mannheim installer page, then restart this companion.\r\n\r\nThis PC currently has Tesseract OCR 5.5.3 installed.", "Optional screen OCR", MessageBoxButtons.OK, MessageBoxIcon.Information); Process.Start(new ProcessStartInfo("https://github.com/UB-Mannheim/tesseract/wiki") { UseShellExecute = true }); };
-            Button viewMechanics = AddButton("View mechanics", 20, 466, 190, 38);
+            Button viewMechanics = AddButton("View mechanics", 20, 480, 190, 38);
             viewMechanics.Click += delegate { ShowMechanics(); };
-            Label listHint = new Label(); listHint.Text = "Browse installed boss callouts and spell notes."; listHint.Left = 225; listHint.Top = 474; listHint.Width = 450; listHint.Height = 24; listHint.ForeColor = Color.FromArgb(155, 174, 205); listHint.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(listHint);
-            Button importRaidMods = AddButton("Import DBM / BigWigs", 20, 514, 230, 34);
+            Label listHint = new Label(); listHint.Text = "Browse installed callouts and patterns learned from boss casts."; listHint.Left = 225; listHint.Top = 488; listHint.Width = 450; listHint.Height = 24; listHint.ForeColor = Color.FromArgb(155, 174, 205); listHint.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(listHint);
+            Button importRaidMods = AddButton("Import DBM / BigWigs", 20, 530, 230, 36);
             importRaidMods.Click += delegate { ImportRaidHelpers(); };
-            Label importHint = new Label(); importHint.Text = "Scans your installed raid modules."; importHint.Left = 265; importHint.Top = 519; importHint.Width = 410; importHint.Height = 22; importHint.ForeColor = Color.FromArgb(155, 174, 205); importHint.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(importHint);
-            screenWatch = new CheckBox(); screenWatch.Text = "Screen watch (OCR)   /   read visible mechanic spell names"; screenWatch.Left = 22; screenWatch.Top = 560; screenWatch.Width = 650; screenWatch.Height = 26; screenWatch.ForeColor = Color.FromArgb(163, 179, 198); screenWatch.Font = new Font("Segoe UI", 9, FontStyle.Regular); screenWatch.CheckedChanged += delegate { screenWatch.ForeColor = screenWatch.Checked ? Color.FromArgb(122, 218, 196) : Color.FromArgb(163, 179, 198); }; Controls.Add(screenWatch);
+            Label importHint = new Label(); importHint.Text = "Scans your installed raid modules."; importHint.Left = 265; importHint.Top = 538; importHint.Width = 410; importHint.Height = 22; importHint.ForeColor = Color.FromArgb(155, 174, 205); importHint.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(importHint);
+            screenWatch = new CheckBox(); screenWatch.Text = "Screen watch (OCR)   /   read mechanic names and boss health phases"; screenWatch.Left = 22; screenWatch.Top = 578; screenWatch.Width = 650; screenWatch.Height = 26; screenWatch.ForeColor = Color.FromArgb(163, 179, 198); screenWatch.Font = new Font("Segoe UI", 9, FontStyle.Regular); screenWatch.CheckedChanged += delegate { screenWatch.ForeColor = screenWatch.Checked ? Color.FromArgb(122, 218, 196) : Color.FromArgb(163, 179, 198); }; Controls.Add(screenWatch);
             screenTimer = new Timer(); screenTimer.Interval = 2200; screenTimer.Tick += delegate { if (screenWatch.Checked) ScanScreen(); }; screenTimer.Start();
-            personalDebuffWatch = new CheckBox(); personalDebuffWatch.Text = "Speak each debuff applied to my character"; personalDebuffWatch.Left = 22; personalDebuffWatch.Top = 592; personalDebuffWatch.Width = 650; personalDebuffWatch.Height = 26; personalDebuffWatch.Checked = true; personalDebuffWatch.ForeColor = Color.FromArgb(122, 218, 196); personalDebuffWatch.Font = new Font("Segoe UI", 9, FontStyle.Regular); personalDebuffWatch.CheckedChanged += delegate { personalDebuffWatch.ForeColor = personalDebuffWatch.Checked ? Color.FromArgb(122, 218, 196) : Color.FromArgb(163, 179, 198); }; Controls.Add(personalDebuffWatch);
-            autoTypeDispelWatch = new CheckBox(); autoTypeDispelWatch.Text = "Auto-send known dispel requests to chat"; autoTypeDispelWatch.Left = 22; autoTypeDispelWatch.Top = 622; autoTypeDispelWatch.Width = 400; autoTypeDispelWatch.Height = 26; autoTypeDispelWatch.ForeColor = Color.FromArgb(163, 179, 198); autoTypeDispelWatch.CheckedChanged += delegate { autoTypeDispelWatch.ForeColor = autoTypeDispelWatch.Checked ? Color.FromArgb(255, 130, 218) : Color.FromArgb(163, 179, 198); }; Controls.Add(autoTypeDispelWatch);
-            Label dispelChannelLabel = new Label(); dispelChannelLabel.Text = "Chat:"; dispelChannelLabel.Left = 438; dispelChannelLabel.Top = 625; dispelChannelLabel.Width = 36; dispelChannelLabel.Height = 20; dispelChannelLabel.ForeColor = Color.FromArgb(163, 179, 198); Controls.Add(dispelChannelLabel);
-            dispelChannelBox = new ComboBox(); dispelChannelBox.Left = 478; dispelChannelBox.Top = 621; dispelChannelBox.Width = 108; dispelChannelBox.DropDownStyle = ComboBoxStyle.DropDownList; dispelChannelBox.Items.AddRange(new object[] { "Party", "Raid", "Guild", "Say", "Yell" }); dispelChannelBox.SelectedIndex = 0; Controls.Add(dispelChannelBox);
-            Button testDispel = AddButton("Test dispel chat", 22, 646, 155, 30);
+            personalDebuffWatch = new CheckBox(); personalDebuffWatch.Text = "Speak each debuff applied to my character"; personalDebuffWatch.Left = 22; personalDebuffWatch.Top = 616; personalDebuffWatch.Width = 650; personalDebuffWatch.Height = 26; personalDebuffWatch.Checked = true; personalDebuffWatch.ForeColor = Color.FromArgb(122, 218, 196); personalDebuffWatch.Font = new Font("Segoe UI", 9, FontStyle.Regular); personalDebuffWatch.CheckedChanged += delegate { personalDebuffWatch.ForeColor = personalDebuffWatch.Checked ? Color.FromArgb(122, 218, 196) : Color.FromArgb(163, 179, 198); }; Controls.Add(personalDebuffWatch);
+            autoTypeDispelWatch = new CheckBox(); autoTypeDispelWatch.Text = "Auto-send known dispel requests to chat"; autoTypeDispelWatch.Left = 22; autoTypeDispelWatch.Top = 654; autoTypeDispelWatch.Width = 400; autoTypeDispelWatch.Height = 26; autoTypeDispelWatch.ForeColor = Color.FromArgb(163, 179, 198); autoTypeDispelWatch.CheckedChanged += delegate { autoTypeDispelWatch.ForeColor = autoTypeDispelWatch.Checked ? Color.FromArgb(255, 130, 218) : Color.FromArgb(163, 179, 198); }; Controls.Add(autoTypeDispelWatch);
+            Label dispelChannelLabel = new Label(); dispelChannelLabel.Text = "Chat:"; dispelChannelLabel.Left = 438; dispelChannelLabel.Top = 657; dispelChannelLabel.Width = 36; dispelChannelLabel.Height = 20; dispelChannelLabel.ForeColor = Color.FromArgb(163, 179, 198); Controls.Add(dispelChannelLabel);
+            dispelChannelBox = new ComboBox(); dispelChannelBox.Left = 478; dispelChannelBox.Top = 653; dispelChannelBox.Width = 108; dispelChannelBox.DropDownStyle = ComboBoxStyle.DropDownList; dispelChannelBox.Items.AddRange(new object[] { "Party", "Raid", "Guild", "Say", "Yell" }); dispelChannelBox.SelectedIndex = 0; Controls.Add(dispelChannelBox);
+            Button testDispel = AddButton("Test dispel chat", 22, 694, 155, 34);
             testDispel.Click += delegate { TypeDispelRequest("TEST DISPEL (please ignore)", "Magic"); };
-            Label dispelHint = new Label(); dispelHint.Text = "Sends one real test chat message."; dispelHint.Left = 187; dispelHint.Top = 652; dispelHint.Width = 470; dispelHint.Height = 18; dispelHint.ForeColor = Color.FromArgb(140, 158, 180); dispelHint.Font = new Font("Segoe UI", 8); Controls.Add(dispelHint);
-            GroupBox voiceCard = new GroupBox(); voiceCard.Text = "VOICE & SPEECH  /  PICK YOUR ANNOUNCER"; voiceCard.Left = 14; voiceCard.Top = 674; voiceCard.Width = 666; voiceCard.Height = 118; voiceCard.ForeColor = Color.FromArgb(67, 236, 226); voiceCard.Font = new Font("Segoe UI Semibold", 8, FontStyle.Bold); voiceCard.BackColor = Color.FromArgb(20, 27, 46); Controls.Add(voiceCard);
-            Label voiceLabel = new Label(); voiceLabel.Text = "VOICE"; voiceLabel.Left = 10; voiceLabel.Top = 24; voiceLabel.Width = 42; voiceLabel.Height = 20; voiceLabel.ForeColor = Color.FromArgb(163, 183, 213); voiceLabel.Font = new Font("Segoe UI Semibold", 8, FontStyle.Bold); voiceCard.Controls.Add(voiceLabel);
-            voiceBox = new ComboBox(); voiceBox.Left = 55; voiceBox.Top = 19; voiceBox.Width = 390; voiceBox.Height = 30; voiceBox.DropDownStyle = ComboBoxStyle.DropDownList; voiceBox.MaxDropDownItems = 18; voiceBox.IntegralHeight = false; voiceBox.SelectedIndexChanged += delegate { if (!restoringVoiceSettings) { ApplyVoiceSettings(); SaveVoiceSettings(); } }; voiceBox.GotFocus += delegate { voiceBox.BackColor = Color.FromArgb(34, 53, 75); }; voiceBox.LostFocus += delegate { voiceBox.BackColor = Color.FromArgb(26, 35, 55); }; voiceBox.BackColor = Color.FromArgb(26, 35, 55); voiceBox.ForeColor = Color.FromArgb(239, 245, 255); voiceBox.Font = new Font("Segoe UI", 9, FontStyle.Regular); voiceCard.Controls.Add(voiceBox);
-            Button voiceTools = AddButton("Voice setup...", 455, 18, 190, 31); voiceTools.Click += delegate { ShowVoiceSetup(); }; voiceCard.Controls.Add(voiceTools); voiceTools.Location = new Point(455, 18);
-            Label rateLabel = new Label(); rateLabel.Text = "Rate"; rateLabel.Left = 10; rateLabel.Top = 61; rateLabel.Width = 35; rateLabel.Height = 20; rateLabel.ForeColor = Color.FromArgb(163, 183, 213); voiceCard.Controls.Add(rateLabel);
-            rateUpDown = new NumericUpDown(); rateUpDown.Left = 48; rateUpDown.Top = 56; rateUpDown.Width = 58; rateUpDown.Minimum = -10; rateUpDown.Maximum = 10; rateUpDown.Value = 0; rateUpDown.BackColor = Color.FromArgb(26, 35, 55); rateUpDown.ForeColor = Color.FromArgb(239, 245, 255); rateUpDown.ValueChanged += delegate { if (!restoringVoiceSettings) { ApplyVoiceSettings(); SaveVoiceSettings(); } }; voiceCard.Controls.Add(rateUpDown);
-            Label volumeLabel = new Label(); volumeLabel.Text = "Volume"; volumeLabel.Left = 122; volumeLabel.Top = 61; volumeLabel.Width = 52; volumeLabel.Height = 20; volumeLabel.ForeColor = Color.FromArgb(163, 183, 213); voiceCard.Controls.Add(volumeLabel);
-            volumeUpDown = new NumericUpDown(); volumeUpDown.Left = 178; volumeUpDown.Top = 56; volumeUpDown.Width = 62; volumeUpDown.Minimum = 0; volumeUpDown.Maximum = 100; volumeUpDown.Value = 100; volumeUpDown.BackColor = Color.FromArgb(26, 35, 55); volumeUpDown.ForeColor = Color.FromArgb(239, 245, 255); volumeUpDown.ValueChanged += delegate { if (!restoringVoiceSettings) { ApplyVoiceSettings(); SaveVoiceSettings(); } }; voiceCard.Controls.Add(volumeUpDown);
-            Label voiceHint = new Label(); voiceHint.Text = "SAPI5  /  eSpeak NG  /  Piper neural"; voiceHint.Left = 255; voiceHint.Top = 60; voiceHint.Width = 380; voiceHint.Height = 20; voiceHint.ForeColor = Color.FromArgb(83, 220, 213); voiceHint.Font = new Font("Segoe UI", 8, FontStyle.Regular); voiceCard.Controls.Add(voiceHint);
-            Button fightSummary = AddButton("Fight summary", 20, 806, 156, 38); fightSummary.Click += delegate { ShowFightSummary(); };
-            Button eventFeed = AddButton("Recent events", 180, 806, 156, 38); eventFeed.Click += delegate { ShowEventFeed(); };
-            Button reload = AddButton("Reload changes", 340, 806, 156, 38);
+            Label dispelHint = new Label(); dispelHint.Text = "Sends one real test chat message."; dispelHint.Left = 187; dispelHint.Top = 701; dispelHint.Width = 470; dispelHint.Height = 18; dispelHint.ForeColor = Color.FromArgb(140, 158, 180); dispelHint.Font = new Font("Segoe UI", 8); Controls.Add(dispelHint);
+            GroupBox voiceCard = new GroupBox(); voiceCard.Text = "VOICE & SPEECH  /  PICK YOUR ANNOUNCER"; voiceCard.Left = 14; voiceCard.Top = 744; voiceCard.Width = 666; voiceCard.Height = 136; voiceCard.ForeColor = Color.FromArgb(67, 236, 226); voiceCard.Font = new Font("Segoe UI Semibold", 8, FontStyle.Bold); voiceCard.BackColor = Color.FromArgb(20, 27, 46); Controls.Add(voiceCard);
+            Label voiceLabel = new Label(); voiceLabel.Text = "VOICE"; voiceLabel.Left = 12; voiceLabel.Top = 29; voiceLabel.Width = 42; voiceLabel.Height = 20; voiceLabel.ForeColor = Color.FromArgb(163, 183, 213); voiceLabel.Font = new Font("Segoe UI Semibold", 8, FontStyle.Bold); voiceCard.Controls.Add(voiceLabel);
+            voiceBox = new ComboBox(); voiceBox.Left = 58; voiceBox.Top = 24; voiceBox.Width = 390; voiceBox.Height = 30; voiceBox.DropDownStyle = ComboBoxStyle.DropDownList; voiceBox.MaxDropDownItems = 18; voiceBox.IntegralHeight = false; voiceBox.SelectedIndexChanged += delegate { if (!restoringVoiceSettings) { ApplyVoiceSettings(); SaveVoiceSettings(); } }; voiceBox.GotFocus += delegate { voiceBox.BackColor = Color.FromArgb(34, 53, 75); }; voiceBox.LostFocus += delegate { voiceBox.BackColor = Color.FromArgb(26, 35, 55); }; voiceBox.BackColor = Color.FromArgb(26, 35, 55); voiceBox.ForeColor = Color.FromArgb(239, 245, 255); voiceBox.Font = new Font("Segoe UI", 9, FontStyle.Regular); voiceCard.Controls.Add(voiceBox);
+            Button voiceTools = AddButton("Voice setup...", 462, 23, 180, 34); voiceTools.Click += delegate { ShowVoiceSetup(); }; voiceCard.Controls.Add(voiceTools); voiceTools.Location = new Point(462, 23);
+            Label rateLabel = new Label(); rateLabel.Text = "Rate"; rateLabel.Left = 12; rateLabel.Top = 83; rateLabel.Width = 35; rateLabel.Height = 20; rateLabel.ForeColor = Color.FromArgb(163, 183, 213); voiceCard.Controls.Add(rateLabel);
+            rateUpDown = new NumericUpDown(); rateUpDown.Left = 50; rateUpDown.Top = 78; rateUpDown.Width = 58; rateUpDown.Minimum = -10; rateUpDown.Maximum = 10; rateUpDown.Value = 0; rateUpDown.BackColor = Color.FromArgb(26, 35, 55); rateUpDown.ForeColor = Color.FromArgb(239, 245, 255); rateUpDown.ValueChanged += delegate { if (!restoringVoiceSettings) { ApplyVoiceSettings(); SaveVoiceSettings(); } }; voiceCard.Controls.Add(rateUpDown);
+            Label volumeLabel = new Label(); volumeLabel.Text = "Volume"; volumeLabel.Left = 132; volumeLabel.Top = 83; volumeLabel.Width = 52; volumeLabel.Height = 20; volumeLabel.ForeColor = Color.FromArgb(163, 183, 213); voiceCard.Controls.Add(volumeLabel);
+            volumeUpDown = new NumericUpDown(); volumeUpDown.Left = 190; volumeUpDown.Top = 78; volumeUpDown.Width = 62; volumeUpDown.Minimum = 0; volumeUpDown.Maximum = 100; volumeUpDown.Value = 100; volumeUpDown.BackColor = Color.FromArgb(26, 35, 55); volumeUpDown.ForeColor = Color.FromArgb(239, 245, 255); volumeUpDown.ValueChanged += delegate { if (!restoringVoiceSettings) { ApplyVoiceSettings(); SaveVoiceSettings(); } }; voiceCard.Controls.Add(volumeUpDown);
+            Label voiceHint = new Label(); voiceHint.Text = "SAPI5  /  eSpeak NG  /  Piper neural"; voiceHint.Left = 276; voiceHint.Top = 82; voiceHint.Width = 380; voiceHint.Height = 20; voiceHint.ForeColor = Color.FromArgb(83, 220, 213); voiceHint.Font = new Font("Segoe UI", 8, FontStyle.Regular); voiceCard.Controls.Add(voiceHint);
+            Button fightSummary = AddButton("Fight summary", 20, 894, 156, 40); fightSummary.Click += delegate { ShowFightSummary(); };
+            Button eventFeed = AddButton("Recent events", 180, 894, 156, 40); eventFeed.Click += delegate { ShowEventFeed(); };
+            Button reload = AddButton("Reload changes", 340, 894, 156, 40);
             reload.Click += delegate {
                 string scriptPath = Path.Combine(scriptRoot, "MechanicBeaconOverlay.ps1");
                 Process replacement = null;
@@ -777,7 +800,7 @@ namespace MechanicBeaconOverlay {
                     MessageBox.Show(this, "Could not reload the overlay:\r\n" + ex.Message, "Reload failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             };
-            Button checkUpdates = AddButton("Check for updates", 500, 806, 156, 38);
+            Button checkUpdates = AddButton("Check for updates", 500, 894, 156, 40);
             checkUpdates.Click += delegate {
                 try {
                     string scriptPath = Path.Combine(scriptRoot, "MechanicBeaconOverlay.ps1");
@@ -813,9 +836,10 @@ namespace MechanicBeaconOverlay {
             notes = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
             LoadDispelTypes(Path.GetDirectoryName(logoFile));
             LoadVoiceSettings();
+            LoadLearnedPatterns();
             bosses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             Shown += delegate { AutoScrollPosition = Point.Empty; ToggleWatching(); ImportRaidHelpers(); };
-            FormClosed += delegate { pollTimer.Stop(); screenTimer.Stop(); mycosisDispelTimer.Stop(); overlay.Close(); if (logo.Image != null) logo.Image.Dispose(); };
+            FormClosed += delegate { SaveLearnedPatterns(); pollTimer.Stop(); screenTimer.Stop(); mycosisDispelTimer.Stop(); overlay.Close(); if (logo.Image != null) logo.Image.Dispose(); };
         }
 
         private TextBox AddTextRow(string label, string value, int x, int y, int width) {
@@ -875,11 +899,91 @@ namespace MechanicBeaconOverlay {
                     if (lm.Success && lm.Groups["spell"].Value != "Encounter plan") {
                         string spellName = lm.Groups["spell"].Value;
                         string note = lm.Groups["note"].Value.Replace("\\n", " ").Replace("\\\"", "\"");
-                        if (spellName.Length >= 5) screenNotes[spellName] = note;
-                        if (currentBoss != null && spellName.Length >= 3) namedNotes[currentBoss][spellName] = note;
+                        if (currentBoss != null && spellName.Length >= 3) {
+                            namedNotes[currentBoss][spellName] = note;
+                            if (spellName.Length >= 5) screenNotes[currentBoss + "|" + spellName] = note;
+                        }
                     }
                     if (currentBoss != null && luaLine.Trim() == "},") currentBoss = null;
                 }
+            }
+        }
+        private static string EncodeLearnedField(string value) { return Convert.ToBase64String(Encoding.UTF8.GetBytes(value ?? "")); }
+        private static string DecodeLearnedField(string value) { try { return Encoding.UTF8.GetString(Convert.FromBase64String(value)); } catch { return ""; } }
+        private static string LearnedSpellKey(string boss, string spellId) { return (boss ?? "") + "|" + (spellId ?? ""); }
+        private void RecordLearnedCast(string boss, string sourceGuid, string spellId, string spellName, string eventName) {
+            if (String.IsNullOrWhiteSpace(boss) || String.IsNullOrWhiteSpace(spellId) || !sourceGuid.StartsWith("Creature-", StringComparison.OrdinalIgnoreCase)) return;
+            if (!bosses.Contains(boss) && !namedNotes.ContainsKey(boss)) return;
+            string key = LearnedSpellKey(boss, spellId);
+            DateTime now = DateTime.UtcNow;
+            lock (learnedPatternLock) {
+                DateTime previousTime;
+                if (lastLearnedSpellAt.TryGetValue(key, out previousTime) && (now - previousTime).TotalSeconds < 1.5) return;
+                LearnedPattern pattern;
+                if (!learnedPatterns.TryGetValue(key, out pattern)) {
+                    pattern = new LearnedPattern(); pattern.Boss = boss; pattern.SpellId = spellId; pattern.SpellName = spellName ?? ""; pattern.MinInterval = Double.MaxValue; learnedPatterns[key] = pattern;
+                }
+                pattern.Count++; if (!String.IsNullOrWhiteSpace(spellName)) pattern.SpellName = spellName;
+                if (lastLearnedSpellAt.TryGetValue(key, out previousTime)) {
+                    double interval = (now - previousTime).TotalSeconds;
+                    if (interval >= 2 && interval <= 1800) {
+                        pattern.IntervalSamples++;
+                        pattern.MeanInterval += (interval - pattern.MeanInterval) / pattern.IntervalSamples;
+                        pattern.MinInterval = Math.Min(pattern.MinInterval, interval); pattern.MaxInterval = Math.Max(pattern.MaxInterval, interval);
+                    }
+                }
+                string previousSpell;
+                if (lastLearnedSpellByBoss.TryGetValue(boss, out previousSpell) && previousSpell != spellId) {
+                    DateTime bossPreviousTime;
+                    if (lastLearnedSpellAt.TryGetValue(LearnedSpellKey(boss, previousSpell), out bossPreviousTime)) {
+                        double gap = (now - bossPreviousTime).TotalSeconds;
+                        if (gap >= 0.5 && gap <= 180) {
+                            string transitionKey = boss + "|" + previousSpell + ">" + spellId;
+                            LearnedTransition transition;
+                            if (!learnedTransitions.TryGetValue(transitionKey, out transition)) {
+                                transition = new LearnedTransition(); transition.Boss = boss; transition.FromSpellId = previousSpell; transition.ToSpellId = spellId; transition.ToSpellName = spellName ?? ""; transition.MinGap = Double.MaxValue; learnedTransitions[transitionKey] = transition;
+                            }
+                            transition.Count++; if (!String.IsNullOrWhiteSpace(spellName)) transition.ToSpellName = spellName;
+                            transition.MeanGap += (gap - transition.MeanGap) / transition.Count;
+                            transition.MinGap = Math.Min(transition.MinGap, gap); transition.MaxGap = Math.Max(transition.MaxGap, gap);
+                            transition.LastSeenTicks = now.Ticks;
+                        }
+                    }
+                }
+                lastLearnedSpellAt[key] = now; lastLearnedSpellByBoss[boss] = spellId; pattern.LastSeenTicks = now.Ticks;
+                if (lastLearnedPatternSave == DateTime.MinValue || (now - lastLearnedPatternSave).TotalSeconds >= 15) SaveLearnedPatterns();
+            }
+        }
+        private void LoadLearnedPatterns() {
+            try {
+                if (!File.Exists(learnedPatternFile)) return;
+                foreach (string line in File.ReadAllLines(learnedPatternFile, Encoding.UTF8)) {
+                    string[] c = line.Split('\t');
+                    if (c.Length < 9) continue;
+                    if (c[0] == "M") {
+                        LearnedPattern p = new LearnedPattern(); p.Boss = DecodeLearnedField(c[1]); p.SpellId = c[2]; p.SpellName = DecodeLearnedField(c[3]);
+                        p.Count = Int32.Parse(c[4], System.Globalization.CultureInfo.InvariantCulture); p.IntervalSamples = Int32.Parse(c[5], System.Globalization.CultureInfo.InvariantCulture);
+                        p.MeanInterval = Double.Parse(c[6], System.Globalization.CultureInfo.InvariantCulture); p.MinInterval = Double.Parse(c[7], System.Globalization.CultureInfo.InvariantCulture); p.MaxInterval = Double.Parse(c[8], System.Globalization.CultureInfo.InvariantCulture); if (p.IntervalSamples == 0) p.MinInterval = Double.MaxValue;
+                        if (c.Length > 9) Int64.TryParse(c[9], out p.LastSeenTicks); learnedPatterns[LearnedSpellKey(p.Boss, p.SpellId)] = p;
+                    } else if (c[0] == "T" && c.Length >= 10) {
+                        LearnedTransition t = new LearnedTransition(); t.Boss = DecodeLearnedField(c[1]); t.FromSpellId = c[2]; t.ToSpellId = c[3]; t.ToSpellName = DecodeLearnedField(c[4]);
+                        t.Count = Int32.Parse(c[5], System.Globalization.CultureInfo.InvariantCulture); t.MeanGap = Double.Parse(c[6], System.Globalization.CultureInfo.InvariantCulture); t.MinGap = Double.Parse(c[7], System.Globalization.CultureInfo.InvariantCulture); t.MaxGap = Double.Parse(c[8], System.Globalization.CultureInfo.InvariantCulture); Int64.TryParse(c[9], out t.LastSeenTicks);
+                        learnedTransitions[t.Boss + "|" + t.FromSpellId + ">" + t.ToSpellId] = t;
+                    }
+                }
+            } catch { }
+        }
+        private void SaveLearnedPatterns() {
+            lock (learnedPatternLock) {
+                try {
+                    List<string> lines = new List<string>();
+                    foreach (LearnedPattern p in learnedPatterns.Values) lines.Add("M\t" + EncodeLearnedField(p.Boss) + "\t" + p.SpellId + "\t" + EncodeLearnedField(p.SpellName) + "\t" + p.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\t" + p.IntervalSamples.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\t" + p.MeanInterval.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "\t" + (p.MinInterval == Double.MaxValue ? 0 : p.MinInterval).ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "\t" + p.MaxInterval.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "\t" + p.LastSeenTicks.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    foreach (LearnedTransition t in learnedTransitions.Values) lines.Add("T\t" + EncodeLearnedField(t.Boss) + "\t" + t.FromSpellId + "\t" + t.ToSpellId + "\t" + EncodeLearnedField(t.ToSpellName) + "\t" + t.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\t" + t.MeanGap.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "\t" + (t.MinGap == Double.MaxValue ? 0 : t.MinGap).ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "\t" + t.MaxGap.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "\t" + t.LastSeenTicks.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    string dir = Path.GetDirectoryName(learnedPatternFile); if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                    string temp = learnedPatternFile + ".tmp"; File.WriteAllLines(temp, lines.ToArray(), new UTF8Encoding(false));
+                    if (File.Exists(learnedPatternFile)) File.Copy(temp, learnedPatternFile, true); else File.Move(temp, learnedPatternFile);
+                    lastLearnedPatternSave = DateTime.UtcNow;
+                } catch { }
             }
         }
         private void ToggleWatching() {
@@ -913,6 +1017,7 @@ namespace MechanicBeaconOverlay {
                     logIdleNoticeShown = false;
                     detectedPlayer = "";
                     recentEvents.Clear();
+                    lock (healthPhaseLock) seenHealthPhaseTriggers.Clear();
                     combatEventsRead = 0;
                     fightDamageEvents = fightHealingEvents = fightInterrupts = fightDeaths = fightPersonalDebuffs = 0;
                     encounterActive = false; fightStarted = DateTime.MinValue; lastFightDuration = TimeSpan.Zero; currentEncounter = "No encounter detected";
@@ -963,11 +1068,15 @@ namespace MechanicBeaconOverlay {
             if (f.Count == 0) return;
             string ev = f[0];
             if (ev == "ENCOUNTER_START") {
+                lock (healthPhaseLock) seenHealthPhaseTriggers.Clear();
+                lastLearnedSpellByBoss.Clear();
                 currentEncounter = f.Count > 2 ? f[2] : "Encounter"; fightStarted = DateTime.UtcNow; lastFightDuration = TimeSpan.Zero; encounterActive = true;
                 fightDamageEvents = fightHealingEvents = fightInterrupts = fightDeaths = fightPersonalDebuffs = 0;
                 RecordRecent("FIGHT START: " + currentEncounter); status.Text = "Encounter started: " + currentEncounter; return;
             }
             if (ev == "ENCOUNTER_END") {
+                lock (healthPhaseLock) seenHealthPhaseTriggers.Clear();
+                lastLearnedSpellByBoss.Clear();
                 string result = f.Count > 5 && f[5] == "1" ? "KILL" : "WIPE / ENDED";
                 if (fightStarted != DateTime.MinValue) lastFightDuration = DateTime.UtcNow - fightStarted; encounterActive = false;
                 RecordRecent("FIGHT END: " + currentEncounter + " - " + result); status.Text = "Encounter ended: " + currentEncounter + " - " + result; return;
@@ -989,6 +1098,7 @@ namespace MechanicBeaconOverlay {
                 if (combatEventsRead % 5 == 1) eventStatus.Text = "Combat events: reading " + combatEventsRead + " - latest " + ev + " - " + actor + " -> " + target;
             }
             if (f.Count < 11) return;
+            if (ev == "SPELL_CAST_START" || ev == "SPELL_CAST_SUCCESS") RecordLearnedCast(f[2], f[1], f[9], f[10], ev);
             // Detect only from a player-owned attack directed at a creature. The MINE
             // affiliation bit prevents party members from being mistaken for this player.
             bool attackEvent = ev.IndexOf("DAMAGE", StringComparison.Ordinal) >= 0 || ev.IndexOf("MISSED", StringComparison.Ordinal) >= 0 || ev == "SPELL_CAST_SUCCESS";
@@ -1086,18 +1196,97 @@ namespace MechanicBeaconOverlay {
                     ProcessStartInfo psi = new ProcessStartInfo(exe, "\"" + shot + "\" stdout --psm 6 -l eng"); psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.RedirectStandardOutput = true; psi.RedirectStandardError = false;
                     string recognized = "";
                     using (Process p = Process.Start(psi)) { if (p.WaitForExit(1800)) recognized = p.StandardOutput.ReadToEnd(); else try { p.Kill(); } catch { } }
+                    string visibleTarget = FindVisibleTargetName(recognized);
+                    if (!String.IsNullOrWhiteSpace(visibleTarget) && !String.Equals(visibleTarget, lastOcrTargetName, StringComparison.OrdinalIgnoreCase)) {
+                        bool targetChanged = lastOcrTargetName.Length > 0;
+                        lastOcrTargetName = visibleTarget;
+                        if (targetChanged && !IsDisposed && IsHandleCreated) BeginInvoke((MethodInvoker)delegate {
+                            eventStatus.Text = "OCR target changed to " + visibleTarget + ". Press R in WoW to mark it Skull.";
+                            status.Text = "Target changed: " + visibleTarget + " — press R to mark Skull.";
+                            RecordRecent("OCR target changed: " + visibleTarget + " - press R to mark Skull");
+                        });
+                    }
                     KeyValuePair<string, string> found = new KeyValuePair<string, string>();
                     if ((DateTime.UtcNow - lastScreenAlert).TotalSeconds > 12)
-                        foreach (KeyValuePair<string, string> item in screenNotes) if (recognized.IndexOf(item.Key, StringComparison.OrdinalIgnoreCase) >= 0) { found = item; break; }
+                        foreach (KeyValuePair<string, string> item in screenNotes) {
+                            int separator = item.Key.IndexOf('|');
+                            if (separator < 1) continue;
+                            string bossName = item.Key.Substring(0, separator), mechanicName = item.Key.Substring(separator + 1);
+                            if (recognized.IndexOf(bossName, StringComparison.OrdinalIgnoreCase) >= 0 && recognized.IndexOf(mechanicName, StringComparison.OrdinalIgnoreCase) >= 0) { found = new KeyValuePair<string, string>(mechanicName, item.Value); break; }
+                        }
                     if (found.Key != null && !IsDisposed && IsHandleCreated) BeginInvoke((MethodInvoker)delegate { lastScreenAlert = DateTime.UtcNow; Alert(found.Key, found.Value); status.Text = "Screen tip: " + found.Key; });
+                    List<string> healthPhaseAlerts = FindBossHealthPhaseAlerts(recognized);
+                    if (healthPhaseAlerts.Count > 0 && !IsDisposed && IsHandleCreated) BeginInvoke((MethodInvoker)delegate {
+                        foreach (string phase in healthPhaseAlerts) {
+                            RecordRecent("BOSS HEALTH PHASE: " + phase);
+                            Alert("BOSS PHASE", phase);
+                            status.Text = "Boss HP phase: " + phase;
+                            eventStatus.Text = "Boss health phase detected from the visible boss frame.";
+                        }
+                    });
                 } catch (Exception ex) { if (screenWatch.Checked && !IsDisposed && IsHandleCreated) BeginInvoke((MethodInvoker)delegate { status.Text = "Screen OCR issue: " + ex.Message; }); }
                 finally { try { if (File.Exists(shot)) File.Delete(shot); } catch { } screenBusy = false; }
             });
             worker.IsBackground = true; worker.Start();
         }
+        private string FindVisibleTargetName(string recognizedText) {
+            if (String.IsNullOrWhiteSpace(recognizedText)) return "";
+            string[] lines = recognizedText.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            Regex percent = new Regex("(?<!\\d)\\d{1,3}\\s*%");
+            for (int i = 0; i < lines.Length; i++) {
+                if (!percent.IsMatch(lines[i])) continue;
+                string[] candidates = new string[] { percent.Replace(lines[i], " "), i > 0 ? lines[i - 1] : "", i + 1 < lines.Length ? lines[i + 1] : "" };
+                foreach (string raw in candidates) {
+                    string candidate = Regex.Replace(raw, "[^\\p{L}\\p{M}\\p{N}'’ -]", " ").Trim();
+                    candidate = Regex.Replace(candidate, "\\s+", " ");
+                    if (candidate.Length < 3 || candidate.Length > 38) continue;
+                    string lower = candidate.ToLowerInvariant();
+                    if (lower.Contains("health") || lower.Contains("target") || lower.Contains("level") || lower.Contains("world of warcraft") || lower.Contains("raid assist")) continue;
+                    int words = candidate.Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries).Length;
+                    if (words > 5 || words == 0) continue;
+                    return candidate;
+                }
+            }
+            return "";
+        }
+        private List<string> FindBossHealthPhaseAlerts(string recognizedText) {
+            List<string> alerts = new List<string>();
+            if (String.IsNullOrWhiteSpace(recognizedText)) return alerts;
+            string[][] rules = new string[][] {
+                new string[] { "Onyxia", "Onyxia", "65", "Onyxia phase 2 begins. Move out of the center and watch for Deep Breath.", "onyxia-65" },
+                new string[] { "Onyxia", "Onyxia", "40", "Onyxia phase 3 begins. Spread for the fear and stay clear of floor cracks.", "onyxia-40" },
+                new string[] { "Elder Tangleclaw", "Elder Tangleclaw", "30", "Elder Tangleclaw is nearing Totemic Resurgence. Prepare for the totems to return together; switch to them quickly.", "tangleclaw-30" },
+                new string[] { "The Wild King", "The Wild King", "60", "The Wild King enters phase 2. Wild Spirits begin spawning; handle and kite them away from the group.", "wildking-60" },
+                new string[] { "The Wild King", "The Wild King", "45", "The Wild King enters Wild Form. Expect overlapping effects from his forms through the rest of the fight.", "wildking-45" },
+                new string[] { "Time-Lost Battalion|Vaelorian|Basaltus|Astraea", "Time-Lost Battalion", "45", "The next Time-Lost Battalion commander is joining. Free tank, pick them up now; keep attacking the current commander until they withdraw.", "timelost-45" }
+            };
+            string[] lines = recognizedText.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            lock (healthPhaseLock) {
+                foreach (string[] rule in rules) {
+                    if (seenHealthPhaseTriggers.Contains(rule[4])) continue;
+                    int threshold = Int32.Parse(rule[2], System.Globalization.CultureInfo.InvariantCulture);
+                    bool reached = false;
+                    string[] aliases = rule[0].Split('|');
+                    for (int lineIndex = 0; lineIndex < lines.Length && !reached; lineIndex++) {
+                        bool bossVisibleOnLine = false;
+                        foreach (string alias in aliases) if (lines[lineIndex].IndexOf(alias, StringComparison.OrdinalIgnoreCase) >= 0) { bossVisibleOnLine = true; break; }
+                        if (!bossVisibleOnLine) continue;
+                        int first = Math.Max(0, lineIndex - 1), last = Math.Min(lines.Length - 1, lineIndex + 1);
+                        for (int nearby = first; nearby <= last && !reached; nearby++) {
+                            foreach (Match percentage in Regex.Matches(lines[nearby], "(?<!\\d)(?<percent>\\d{1,3})\\s*%")) {
+                                int currentPercent;
+                                if (Int32.TryParse(percentage.Groups["percent"].Value, out currentPercent) && currentPercent <= threshold && currentPercent >= 0 && currentPercent <= 100) { reached = true; break; }
+                            }
+                        }
+                    }
+                    if (reached) { seenHealthPhaseTriggers.Add(rule[4]); alerts.Add(rule[3]); }
+                }
+            }
+            return alerts;
+        }
         private void ShowMechanics() {
             Form f = new Form(); f.Text = "Loaded Mechanic Callouts"; f.StartPosition = FormStartPosition.CenterParent; f.Size = new Size(760, 620); f.BackColor = Color.FromArgb(17, 20, 32); f.ForeColor = Color.White;
-            Label intro = new Label(); intro.Text = "Mechanic tips from the installed raid profiles and combat data. Search boss names, spells, or actions."; intro.Left = 18; intro.Top = 16; intro.Width = 700; intro.Height = 28; intro.ForeColor = Color.FromArgb(255, 197, 74); intro.Font = new Font("Segoe UI", 10, FontStyle.Bold); f.Controls.Add(intro);
+            Label intro = new Label(); intro.Text = "Installed callouts plus patterns learned locally from repeated boss casts. Search names, spells, or actions."; intro.Left = 18; intro.Top = 16; intro.Width = 700; intro.Height = 28; intro.ForeColor = Color.FromArgb(255, 197, 74); intro.Font = new Font("Segoe UI", 10, FontStyle.Bold); f.Controls.Add(intro);
             TextBox search = new TextBox(); search.Left = 18; search.Top = 52; search.Width = 700; search.BackColor = Color.FromArgb(34, 42, 61); search.ForeColor = Color.White; search.Font = new Font("Segoe UI", 10); f.Controls.Add(search);
             ListBox list = new ListBox(); list.Left = 18; list.Top = 88; list.Width = 700; list.Height = 430; list.BackColor = Color.FromArgb(27, 33, 48); list.ForeColor = Color.White; list.Font = new Font("Segoe UI", 10); f.Controls.Add(list);
             Label detail = new Label(); detail.Left = 20; detail.Top = 530; detail.Width = 700; detail.Height = 44; detail.ForeColor = Color.FromArgb(90, 235, 177); detail.Font = new Font("Segoe UI", 10, FontStyle.Bold); f.Controls.Add(detail);
@@ -1109,6 +1298,13 @@ namespace MechanicBeaconOverlay {
                 foreach (KeyValuePair<string, string> spellEntry in bossEntry.Value)
                     entries.Add(bossEntry.Key + " | " + spellEntry.Key + " | " + spellEntry.Value);
             foreach (KeyValuePair<string, string> item in importedNotes) entries.Add(item.Key.Replace("|", " | Spell ") + " | " + item.Value);
+            foreach (LearnedPattern learned in learnedPatterns.Values) {
+                string summary = "LEARNED x" + learned.Count.ToString() + " | " + learned.Boss + " | " + (String.IsNullOrWhiteSpace(learned.SpellName) ? "Spell " + learned.SpellId : learned.SpellName);
+                if (learned.IntervalSamples > 0) summary += " | repeat about " + learned.MeanInterval.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "s (" + learned.IntervalSamples + " intervals)";
+                entries.Add(summary);
+            }
+            foreach (LearnedTransition transition in learnedTransitions.Values) if (transition.Count >= 2)
+                entries.Add("LEARNED ORDER x" + transition.Count.ToString() + " | " + transition.Boss + " | " + transition.FromSpellId + " → " + (String.IsNullOrWhiteSpace(transition.ToSpellName) ? transition.ToSpellId : transition.ToSpellName) + " | about " + transition.MeanGap.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "s later");
             entries.Sort(StringComparer.OrdinalIgnoreCase);
             Action refill = delegate { string q = search.Text.Trim(); list.BeginUpdate(); list.Items.Clear(); foreach (string entry in entries) if (q.Length == 0 || entry.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0) list.Items.Add(entry); list.EndUpdate(); };
             search.TextChanged += delegate { refill(); };
@@ -1213,6 +1409,7 @@ Add-Type -TypeDefinition $source -Language CSharp -ReferencedAssemblies @($winFo
 $logoPath = Join-Path $PSScriptRoot 'PretzelWatermark-preview.png'
 $window = [MechanicBeaconOverlay.ControlWindow]::new($logFolder, $addonLua, $logoPath)
 [System.Windows.Forms.Application]::Run($window)
+
 
 
 

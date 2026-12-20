@@ -1,6 +1,6 @@
 {
-  "version": "1.0.7",
-  "url": "https://github.com/ProtPingu/Beer-N-Pretzels-/releases/download/v1.0.7/MechanicBeaconOverlay-1.0.7.zip",
-  "sha256": "C27154E8E5F8A12A402AC5EB84A388BDC7AC1DFA1DFFDEF5FDFA3357DE59599D",
-  "notes": "Adds a Check for updates button in the companion window. It runs the launch updater on demand and reports when the app is current, an update is cancelled, or a check/install fails."
+  "version": "1.1.2",
+  "url": "https://github.com/ProtPingu/Beer-N-Pretzels-/releases/download/v1.1.2/MechanicBeaconOverlay-1.1.2.zip",
+  "sha256": "2F33D9697F79534D7D393AAB9736ADA46BB7CE951C0B46BD78421952903184DB",
+  "notes": "Adds Scholomance callouts for Darkmaster Gandling and Lord Alexei Barov, local encounter pattern learning, OCR target reminders, and boss health phase callouts."
 }
