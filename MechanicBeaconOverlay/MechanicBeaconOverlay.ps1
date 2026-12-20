@@ -1,5 +1,12 @@
 param([switch]$SkipUpdate)
 $ErrorActionPreference = 'Stop'
+$ErrorLog = Join-Path (Join-Path $env:APPDATA 'BeerAndPretzelsMechanicOverlay') 'startup-errors.log'
+trap {
+    $detail = "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] $($_.Exception.ToString())`r`n"
+    try { New-Item -ItemType Directory -Path (Split-Path $ErrorLog) -Force | Out-Null; Add-Content -LiteralPath $ErrorLog -Value $detail -Encoding UTF8 } catch { }
+    try { Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue; [System.Windows.Forms.MessageBox]::Show("The companion could not start. Details were saved to:`r`n$ErrorLog`r`n`r`n$($_.Exception.Message)", 'Mechanic Beacon startup error', 'OK', 'Error') | Out-Null } catch { Write-Error $detail }
+    exit 1
+}
 
 # ---------------------------------------------------------------------------
 # Auto-update
@@ -8,7 +15,7 @@ $ErrorActionPreference = 'Stop'
 # new script parses, backs up the current files, installs, and relaunches.
 # Any failure (offline, bad hash, bad zip) is ignored and the current version runs.
 # ---------------------------------------------------------------------------
-$AppVersion        = '1.0.4'
+$AppVersion        = '1.0.5'
 $UpdateManifestUrl = 'https://raw.githubusercontent.com/ProtPingu/Beer-N-Pretzels-/main/MechanicBeaconOverlay/update.json'
 $settingsDir       = Join-Path $env:APPDATA 'BeerAndPretzelsMechanicOverlay'
 $settingsFile      = Join-Path $settingsDir 'settings.json'
@@ -25,7 +32,7 @@ function Invoke-SelfUpdate {
     if ($ManifestUrl -like '*YOUR-USER*') { return }   # not configured yet
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        $manifest = Invoke-RestMethod -Uri $ManifestUrl -UseBasicParsing -TimeoutSec 8
+        $manifest = Invoke-RestMethod -Uri $ManifestUrl -UseBasicParsing -TimeoutSec 3
         if (-not (Test-UpdateAvailable $CurrentVersion $manifest.version)) { return }
         if ($manifest.url -notlike 'https://*' -or [string]::IsNullOrWhiteSpace($manifest.sha256)) { return }
 
@@ -168,6 +175,9 @@ namespace MechanicBeaconOverlay {
         private string detectedPlayer = "";
         private readonly Timer pollTimer;
         private readonly Timer screenTimer;
+        private readonly Timer mycosisDispelTimer;
+        private string pendingMycosisSpell = "";
+        private string pendingMycosisType = "";
         private readonly CheckBox screenWatch;
         private readonly CheckBox personalDebuffWatch;
         private readonly CheckBox autoTypeDispelWatch;
@@ -183,6 +193,18 @@ namespace MechanicBeaconOverlay {
         private readonly NumericUpDown rateUpDown;
         private readonly NumericUpDown volumeUpDown;
         private readonly string voiceSettingsFile;
+        private readonly string espeakPathFile;
+        private readonly string scriptRoot;
+        private readonly string piperRoot;
+        private readonly string piperModelDirectory;
+        private readonly string piperPythonPathFile;
+        private bool restoringVoiceSettings;
+        private string espeakExecutable = "";
+        private Process externalVoiceProcess;
+        private readonly Dictionary<string, string> piperVoicePaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly object ttsLock = new object();
+        private int speechRequestId;
+        private System.Media.SoundPlayer piperPlayer;
         private readonly Timer timerTick = new Timer();
         private DateTime timerEnds = DateTime.MinValue;
         private string timerLabel = "";
@@ -193,6 +215,7 @@ namespace MechanicBeaconOverlay {
         private DateTime fightStarted;
         private TimeSpan lastFightDuration = TimeSpan.Zero;
         private bool encounterActive;
+        private bool importingRaidHelpers;
         private string currentEncounter = "No encounter detected";
         private readonly Dictionary<string, string> screenNotes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Dictionary<string, string>> namedNotes = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
@@ -221,33 +244,61 @@ namespace MechanicBeaconOverlay {
             return sb.ToString();
         }
 
-        private void TypeDispelRequest(string spellName, string dispelType) {
+        private IntPtr FindWorldOfWarcraftWindow() {
+            IntPtr wow = FindWindow(null, "World of Warcraft");
+            if (wow != IntPtr.Zero) return wow;
+            foreach (Process process in Process.GetProcesses()) {
+                try {
+                    if (process.MainWindowHandle != IntPtr.Zero && !String.IsNullOrWhiteSpace(process.MainWindowTitle) &&
+                        process.MainWindowTitle.IndexOf("World of Warcraft", StringComparison.OrdinalIgnoreCase) >= 0)
+                        return process.MainWindowHandle;
+                } catch { }
+            }
+            return IntPtr.Zero;
+        }
+
+        private static string NormalizeSpellName(string value) {
+            if (String.IsNullOrWhiteSpace(value)) return "";
+            StringBuilder normalized = new StringBuilder();
+            foreach (char c in value) if (Char.IsLetterOrDigit(c)) normalized.Append(Char.ToLowerInvariant(c));
+            return normalized.ToString();
+        }
+
+        private bool TryGetDispelType(string spellName, out string dispelType) {
+            if (dispelTypes.TryGetValue(spellName.Trim(), out dispelType)) return true;
+            string wanted = NormalizeSpellName(spellName);
+            foreach (KeyValuePair<string, string> entry in dispelTypes)
+                if (NormalizeSpellName(entry.Key) == wanted) { dispelType = entry.Value; return true; }
+            dispelType = null;
+            return false;
+        }
+
+        private void TypeDispelRequest(string spellName, string dispelType, bool bypassCooldown = false) {
             try {
                 DateTime now = DateTime.UtcNow;
-                if ((now - lastDispelChatMessage).TotalSeconds < 4) return;
-                IntPtr wow = FindWindow(null, "World of Warcraft");
+                if (!bypassCooldown && (now - lastDispelChatMessage).TotalSeconds < 4) return;
+                IntPtr wow = FindWorldOfWarcraftWindow();
                 if (wow == IntPtr.Zero) { eventStatus.Text = "Dispel auto-type skipped: World of Warcraft window not found."; return; }
                 if (IsIconic(wow)) ShowWindow(wow, SW_RESTORE);
                 SetForegroundWindow(wow);
-                for (int attempt = 0; attempt < 10 && GetForegroundWindow() != wow; attempt++) {
-                    System.Threading.Thread.Sleep(100);
-                    SetForegroundWindow(wow);
-                }
+                if (GetForegroundWindow() != wow) { System.Threading.Thread.Sleep(10); SetForegroundWindow(wow); }
                 if (GetForegroundWindow() != wow) { eventStatus.Text = "Dispel auto-type skipped: could not focus the game window."; return; }
-                System.Threading.Thread.Sleep(150);
                 string channel = dispelChannelBox.SelectedItem != null ? dispelChannelBox.SelectedItem.ToString() : "Party";
-                string slash = channel == "Raid" ? "/raid " : channel == "Say" ? "/say " : channel == "Yell" ? "/yell " : "/party ";
-                string fullMessage = slash + "Need " + dispelType + " dispel: " + spellName;
-                // Clear any open chat draft, then open a fresh line for the opt-in request.
-                SendKeys.SendWait("{ESC}");
-                System.Threading.Thread.Sleep(60);
-                SendKeys.SendWait("{ENTER}");
-                System.Threading.Thread.Sleep(100);
-                SendKeys.SendWait(EscapeForSendKeys(fullMessage));
-                System.Threading.Thread.Sleep(80);
+                string command = channel == "Raid" ? "raid " : channel == "Guild" ? "guild " : channel == "Say" ? "say " : channel == "Yell" ? "yell " : "party ";
+                string fullMessage = command + "Need " + dispelType + " dispel: " + spellName;
+                // Open the slash-command chat line, then paste the full body in one operation.
+                // Never send Escape: it opens the game menu.
+                IDataObject previousClipboard = Clipboard.GetDataObject();
+                SendKeys.SendWait("/");
+                try {
+                    Clipboard.SetText(fullMessage, TextDataFormat.UnicodeText);
+                    SendKeys.SendWait("^v");
+                } finally {
+                    try { if (previousClipboard != null) Clipboard.SetDataObject(previousClipboard, true); } catch { }
+                }
                 SendKeys.SendWait("{ENTER}");
                 lastDispelChatMessage = now;
-                eventStatus.Text = "Sent dispel request to " + channel.ToLowerInvariant() + " chat: " + spellName;
+                eventStatus.Text = "Queued dispel request to " + channel.ToLowerInvariant() + " chat: " + spellName;
             } catch (Exception ex) { eventStatus.Text = "Dispel auto-send failed: " + ex.Message; }
         }
 
@@ -309,46 +360,256 @@ namespace MechanicBeaconOverlay {
             return new List<string>(names);
         }
 
+        private string FindEspeakExecutable() {
+            try { if (File.Exists(espeakExecutable)) return espeakExecutable; } catch { }
+            try {
+                if (File.Exists(espeakPathFile)) {
+                    string saved = File.ReadAllText(espeakPathFile, Encoding.UTF8).Trim();
+                    if (File.Exists(saved)) { espeakExecutable = saved; return saved; }
+                }
+            } catch { }
+            string[] candidates = new string[] {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "eSpeak NG\\espeak-ng.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "eSpeak NG\\espeak-ng.exe")
+            };
+            foreach (string candidate in candidates) if (File.Exists(candidate)) { espeakExecutable = candidate; return candidate; }
+            try {
+                string path = Environment.GetEnvironmentVariable("PATH") ?? "";
+                foreach (string folder in path.Split(Path.PathSeparator)) {
+                    string candidate = Path.Combine(folder.Trim(), "espeak-ng.exe");
+                    if (File.Exists(candidate)) { espeakExecutable = candidate; return candidate; }
+                }
+            } catch { }
+            return "";
+        }
+
+        private List<string> EnumerateEspeakVoices() {
+            List<string> voices = new List<string>();
+            if (String.IsNullOrWhiteSpace(FindEspeakExecutable())) return voices;
+            voices.AddRange(new string[] { "en-us", "en-gb", "en", "en-us+f2", "en-us+f3", "en-us+f4", "en-us+m2", "en-us+m3" });
+            return voices;
+        }
+
+        private string FindPiperPython() {
+            try {
+                if (File.Exists(piperPythonPathFile)) {
+                    string saved = File.ReadAllText(piperPythonPathFile, Encoding.UTF8).Trim();
+                    if (File.Exists(saved)) return saved;
+                }
+            } catch { }
+            string[] candidates = new string[] {
+                Path.Combine(piperRoot, "venv\\Scripts\\python.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs\\Python\\Python312\\python.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs\\Python\\Python313\\python.exe")
+            };
+            foreach (string candidate in candidates) if (File.Exists(candidate)) return candidate;
+            return "";
+        }
+
+        private List<KeyValuePair<string, string>> EnumeratePiperVoices() {
+            List<KeyValuePair<string, string>> voices = new List<KeyValuePair<string, string>>();
+            // Voice files remain visible even if Python is missing; synthesis reports the missing engine separately.
+            if (!Directory.Exists(piperModelDirectory)) return voices;
+            try {
+                foreach (string model in Directory.GetFiles(piperModelDirectory, "*.onnx", SearchOption.AllDirectories)) {
+                    if (!File.Exists(model + ".json")) continue;
+                    string name = Path.GetFileNameWithoutExtension(model);
+                    voices.Add(new KeyValuePair<string, string>(name, model));
+                }
+            } catch { }
+            voices.Sort(delegate(KeyValuePair<string, string> a, KeyValuePair<string, string> b) { return StringComparer.OrdinalIgnoreCase.Compare(a.Key, b.Key); });
+            return voices;
+        }
+
+        private int CancelPreviousSpeech() {
+            int request = System.Threading.Interlocked.Increment(ref speechRequestId);
+            lock (ttsLock) {
+                try { if (externalVoiceProcess != null && !externalVoiceProcess.HasExited) externalVoiceProcess.Kill(); } catch { }
+                try { if (piperPlayer != null) piperPlayer.Stop(); } catch { }
+            }
+            return request;
+        }
+
+        private void SpeakWithPiper(string text, string modelPath, int request, int selectedVolume, int selectedRate) {
+            string python = FindPiperPython();
+            if (String.IsNullOrWhiteSpace(python) || !File.Exists(modelPath)) { eventStatus.Text = "Piper is not ready. Use Voice setup to install the engine and a voice."; return; }
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+                string audioPath = Path.Combine(Path.GetTempPath(), "MechanicBeaconPiper-" + Guid.NewGuid().ToString("N") + ".wav");
+                string textPath = Path.Combine(Path.GetTempPath(), "MechanicBeaconPiper-" + Guid.NewGuid().ToString("N") + ".txt");
+                try {
+                    File.WriteAllText(textPath, text.Replace("\r", " ").Replace("\n", " "), new UTF8Encoding(false));
+                    double volume = Math.Max(0, Math.Min(2, selectedVolume / 100.0));
+                    double lengthScale = Math.Max(0.5, Math.Min(1.5, 1.0 - selectedRate * 0.05));
+                    ProcessStartInfo psi = new ProcessStartInfo(python, "-m piper_tts -m \"" + modelPath + "\" -f \"" + audioPath + "\" --volume " + volume.ToString(System.Globalization.CultureInfo.InvariantCulture) + " --length-scale " + lengthScale.ToString(System.Globalization.CultureInfo.InvariantCulture) + " --input-file \"" + textPath + "\"");
+                    psi.UseShellExecute = false; psi.CreateNoWindow = true;
+                    Process p = Process.Start(psi);
+                    if (p == null) return;
+                    lock (ttsLock) { if (request != speechRequestId) { try { p.Kill(); } catch { } return; } externalVoiceProcess = p; }
+                    p.WaitForExit();
+                    if (request == speechRequestId && p.ExitCode == 0 && File.Exists(audioPath)) {
+                        System.Media.SoundPlayer player = new System.Media.SoundPlayer(audioPath);
+                        lock (ttsLock) { if (request != speechRequestId) return; piperPlayer = player; }
+                        player.PlaySync();
+                        lock (ttsLock) { if (piperPlayer == player) piperPlayer = null; }
+                        player.Dispose();
+                    }
+                } catch {
+                    try { if (!IsDisposed && IsHandleCreated) BeginInvoke((MethodInvoker)delegate { eventStatus.Text = "Piper could not synthesize this alert. Check the selected voice model."; }); } catch { }
+                } finally {
+                    try { File.Delete(audioPath); } catch { }
+                    try { File.Delete(textPath); } catch { }
+                }
+            });
+        }
+
+        private bool IsEspeakChoice() { return voiceBox.SelectedItem != null && voiceBox.SelectedItem.ToString().StartsWith("eSpeak NG: ", StringComparison.OrdinalIgnoreCase); }
+        private bool IsPiperChoice() { return voiceBox.SelectedItem != null && voiceBox.SelectedItem.ToString().StartsWith("Piper: ", StringComparison.OrdinalIgnoreCase); }
+
+        private void SpeakText(string text) {
+            if (String.IsNullOrWhiteSpace(text)) return;
+            int request = CancelPreviousSpeech();
+            if (IsPiperChoice()) {
+                string modelName = voiceBox.SelectedItem.ToString().Substring("Piper: ".Length).Trim();
+                string modelPath;
+                if (!piperVoicePaths.TryGetValue(modelName, out modelPath)) { eventStatus.Text = "That Piper voice is not installed. Use Voice setup to refresh the voice list."; return; }
+                SpeakWithPiper(text, modelPath, request, (int)volumeUpDown.Value, (int)rateUpDown.Value);
+                return;
+            }
+            if (IsEspeakChoice()) {
+                string exe = FindEspeakExecutable();
+                if (String.IsNullOrWhiteSpace(exe)) { eventStatus.Text = "eSpeak NG is not installed. Use Add eSpeak NG to locate espeak-ng.exe."; return; }
+                string voiceName = voiceBox.SelectedItem.ToString().Substring("eSpeak NG: ".Length).Trim();
+                try {
+                    if (externalVoiceProcess != null && !externalVoiceProcess.HasExited) externalVoiceProcess.Kill();
+                } catch { }
+                try {
+                    int speed = Math.Max(80, Math.Min(400, 175 + (int)rateUpDown.Value * 12));
+                    int volume = Math.Max(0, Math.Min(200, (int)volumeUpDown.Value * 2));
+                    string inputFile = Path.Combine(Path.GetTempPath(), "MechanicBeaconVoice-" + Guid.NewGuid().ToString("N") + ".txt");
+                    File.WriteAllText(inputFile, text.Replace("\r", " ").Replace("\n", " "), new UTF8Encoding(false));
+                    ProcessStartInfo psi = new ProcessStartInfo(exe, "-v " + voiceName + " -s " + speed.ToString() + " -a " + volume.ToString() + " -f \"" + inputFile + "\"");
+                    psi.UseShellExecute = false; psi.CreateNoWindow = true;
+                    externalVoiceProcess = Process.Start(psi);
+                    if (externalVoiceProcess != null) {
+                        externalVoiceProcess.EnableRaisingEvents = true;
+                        externalVoiceProcess.Exited += delegate { try { File.Delete(inputFile); } catch { } };
+                    } else { try { File.Delete(inputFile); } catch { } }
+                } catch { eventStatus.Text = "Could not start eSpeak NG. Check the selected executable and voice."; }
+                return;
+            }
+            try { voice.SpeakAsyncCancelAll(); voice.SpeakAsync(text); } catch { }
+        }
+
         private void RefreshVoiceList() {
             string previous = voiceBox.SelectedItem != null ? voiceBox.SelectedItem.ToString() : null;
-            voiceBox.Items.Clear();
-            voiceBox.Items.Add("System default");
-            foreach (string name in EnumerateAllVoiceNames()) voiceBox.Items.Add(name);
-            int restore = previous != null ? voiceBox.Items.IndexOf(previous) : -1;
-            voiceBox.SelectedIndex = restore >= 0 ? restore : 0;
+            bool wasRestoring = restoringVoiceSettings;
+            restoringVoiceSettings = true;
+            int restore = -1;
+            try {
+                voiceBox.Items.Clear();
+                piperVoicePaths.Clear();
+                voiceBox.Items.Add("SAPI5: System default");
+                foreach (string name in EnumerateAllVoiceNames()) voiceBox.Items.Add("SAPI5: " + name);
+                foreach (string name in EnumerateEspeakVoices()) voiceBox.Items.Add("eSpeak NG: " + name);
+                foreach (KeyValuePair<string, string> voiceEntry in EnumeratePiperVoices()) { piperVoicePaths[voiceEntry.Key] = voiceEntry.Value; voiceBox.Items.Add("Piper: " + voiceEntry.Key); }
+                restore = previous != null ? voiceBox.Items.IndexOf(previous) : -1;
+                if (restore < 0 && previous != null && !previous.StartsWith("SAPI5:", StringComparison.OrdinalIgnoreCase) && !previous.StartsWith("eSpeak NG:", StringComparison.OrdinalIgnoreCase) && !previous.StartsWith("Piper:", StringComparison.OrdinalIgnoreCase)) restore = voiceBox.Items.IndexOf("SAPI5: " + previous);
+                voiceBox.SelectedIndex = restore >= 0 ? restore : 0;
+            } finally { restoringVoiceSettings = wasRestoring; }
+            eventStatus.Text = "Voice list ready: " + (voiceBox.Items.Count - 1) + " voices available, including " + piperVoicePaths.Count + " Piper model(s).";
+            if (!wasRestoring && (previous == null || restore >= 0)) { ApplyVoiceSettings(); SaveVoiceSettings(); }
         }
 
         private void ApplyVoiceSettings() {
             try {
-                if (voiceBox.SelectedIndex > 0) voice.SelectVoice(voiceBox.SelectedItem.ToString());
+            if (!IsEspeakChoice() && !IsPiperChoice() && voiceBox.SelectedIndex > 0) {
+                    string choice = voiceBox.SelectedItem.ToString();
+                    string sapiName = choice.StartsWith("SAPI5: ", StringComparison.OrdinalIgnoreCase) ? choice.Substring("SAPI5: ".Length) : choice;
+                    if (!String.Equals(sapiName, "System default", StringComparison.OrdinalIgnoreCase)) voice.SelectVoice(sapiName);
+                }
             } catch { eventStatus.Text = "Could not select voice: " + voiceBox.SelectedItem + " (using previous voice)."; }
-            try { voice.Rate = (int)rateUpDown.Value; } catch { }
-            try { voice.Volume = (int)volumeUpDown.Value; } catch { }
+            if (!IsEspeakChoice() && !IsPiperChoice()) { try { voice.Rate = (int)rateUpDown.Value; } catch { } try { voice.Volume = (int)volumeUpDown.Value; } catch { } }
         }
 
         private void LoadVoiceSettings() {
-            RefreshVoiceList();
+            restoringVoiceSettings = true;
             try {
+                string savedVoice = "";
                 if (File.Exists(voiceSettingsFile)) {
                     string[] lines = File.ReadAllLines(voiceSettingsFile, Encoding.UTF8);
-                    if (lines.Length > 0 && !string.IsNullOrWhiteSpace(lines[0])) {
-                        int idx = voiceBox.Items.IndexOf(lines[0]);
-                        if (idx >= 0) voiceBox.SelectedIndex = idx;
-                    }
+                    if (lines.Length > 0) savedVoice = lines[0].Trim().TrimStart('\uFEFF');
                     int rateVal, volVal;
                     if (lines.Length > 1 && int.TryParse(lines[1], out rateVal)) rateUpDown.Value = Math.Max(rateUpDown.Minimum, Math.Min(rateUpDown.Maximum, rateVal));
                     if (lines.Length > 2 && int.TryParse(lines[2], out volVal)) volumeUpDown.Value = Math.Max(volumeUpDown.Minimum, Math.Min(volumeUpDown.Maximum, volVal));
                 }
-            } catch { }
+                RefreshVoiceList();
+                if (!String.IsNullOrWhiteSpace(savedVoice)) {
+                    int idx = voiceBox.Items.IndexOf(savedVoice);
+                    if (idx < 0 && !savedVoice.StartsWith("SAPI5:", StringComparison.OrdinalIgnoreCase) && !savedVoice.StartsWith("eSpeak NG:", StringComparison.OrdinalIgnoreCase) && !savedVoice.StartsWith("Piper:", StringComparison.OrdinalIgnoreCase)) idx = voiceBox.Items.IndexOf("SAPI5: " + savedVoice);
+                    if (idx >= 0) voiceBox.SelectedIndex = idx;
+                    else eventStatus.Text = "Saved voice is unavailable: " + savedVoice + ". Install it to restore that voice.";
+                }
+            } catch (Exception ex) { eventStatus.Text = "Could not restore saved voice settings: " + ex.Message; }
+            finally { restoringVoiceSettings = false; }
             ApplyVoiceSettings();
         }
 
         private void SaveVoiceSettings() {
             try {
                 Directory.CreateDirectory(Path.GetDirectoryName(voiceSettingsFile));
-                string chosen = voiceBox.SelectedIndex > 0 ? voiceBox.SelectedItem.ToString() : "";
-                File.WriteAllLines(voiceSettingsFile, new string[] { chosen, rateUpDown.Value.ToString(), volumeUpDown.Value.ToString() }, Encoding.UTF8);
+                string chosen = voiceBox.SelectedItem != null ? voiceBox.SelectedItem.ToString() : "SAPI5: System default";
+                string tempFile = voiceSettingsFile + ".tmp";
+                File.WriteAllLines(tempFile, new string[] { chosen, rateUpDown.Value.ToString(), volumeUpDown.Value.ToString() }, new UTF8Encoding(true));
+                if (File.Exists(voiceSettingsFile)) File.Replace(tempFile, voiceSettingsFile, null); else File.Move(tempFile, voiceSettingsFile);
             } catch { }
+        }
+
+        private void BrowseEspeakExecutable() {
+            using (OpenFileDialog dlg = new OpenFileDialog()) {
+                dlg.Title = "Choose eSpeak NG command-line executable";
+                dlg.Filter = "eSpeak NG executable (espeak-ng.exe)|espeak-ng.exe|Programs (*.exe)|*.exe|All files (*.*)|*.*";
+                string found = FindEspeakExecutable();
+                if (!String.IsNullOrWhiteSpace(found)) dlg.FileName = found;
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                if (!String.Equals(Path.GetFileName(dlg.FileName), "espeak-ng.exe", StringComparison.OrdinalIgnoreCase)) { MessageBox.Show(this, "Choose espeak-ng.exe from the eSpeak NG installation folder.", "eSpeak NG", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+                espeakExecutable = dlg.FileName;
+                try { Directory.CreateDirectory(Path.GetDirectoryName(espeakPathFile)); File.WriteAllText(espeakPathFile, espeakExecutable, Encoding.UTF8); } catch { }
+                RefreshVoiceList();
+                eventStatus.Text = "eSpeak NG ready. Choose an eSpeak NG voice from the Voice list.";
+            }
+        }
+
+        private void ShowVoiceSetup() {
+            Form f = new Form(); f.Text = "Voice setup"; f.StartPosition = FormStartPosition.CenterParent; f.FormBorderStyle = FormBorderStyle.FixedDialog; f.MaximizeBox = false; f.MinimizeBox = false; f.ClientSize = new Size(470, 250); f.BackColor = Color.FromArgb(15, 21, 31); f.ForeColor = Color.FromArgb(231, 237, 245);
+            Label title = new Label(); title.Text = "Choose a speech engine"; title.Left = 22; title.Top = 18; title.Width = 420; title.Height = 28; title.Font = new Font("Segoe UI Semibold", 15, FontStyle.Bold); title.ForeColor = Color.FromArgb(246, 190, 94); f.Controls.Add(title);
+            Label detail = new Label(); detail.Text = "Piper voices are local neural TTS models. Once installed, they speak complete alert text offline. SAPI and eSpeak NG voices remain available too."; detail.Left = 24; detail.Top = 54; detail.Width = 420; detail.Height = 50; detail.Font = new Font("Segoe UI", 9); detail.ForeColor = Color.FromArgb(163, 179, 198); f.Controls.Add(detail);
+            Button installPiper = AddDialogButton(f, "Install / update Piper voices", 24, 116, 205, 34);
+            installPiper.Click += delegate {
+                string installer = Path.Combine(scriptRoot, "Install Piper Voices.bat");
+                if (!File.Exists(installer)) { MessageBox.Show(f, "Install Piper Voices.bat was not found beside the companion script.", "Piper setup", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+                try { Process.Start(new ProcessStartInfo(installer) { UseShellExecute = true }); } catch (Exception ex) { MessageBox.Show(f, "Could not start Piper setup:\r\n" + ex.Message, "Piper setup", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            };
+            Button addEspeak = AddDialogButton(f, "Add eSpeak NG", 239, 116, 105, 34); addEspeak.Click += delegate { f.Close(); BrowseEspeakExecutable(); };
+            Button importSapi = AddDialogButton(f, "Import SAPI .reg", 354, 116, 94, 34); importSapi.Click += delegate { f.Close(); ImportVoiceRegistration(); };
+            Label note = new Label(); note.Text = "Piper English female and male starter models are installed by the batch file; model downloads are about 126 MB."; note.Left = 24; note.Top = 164; note.Width = 420; note.Height = 36; note.Font = new Font("Segoe UI", 8); note.ForeColor = Color.FromArgb(140, 158, 180); f.Controls.Add(note);
+            Button refresh = AddDialogButton(f, "Refresh voice list", 24, 205, 130, 30); refresh.Click += delegate { RefreshVoiceList(); f.Close(); };
+            Button close = AddDialogButton(f, "Close", 354, 205, 94, 30); close.Click += delegate { f.Close(); };
+            f.AcceptButton = close; f.ShowDialog(this);
+        }
+
+        private Button AddDialogButton(Form parent, string text, int x, int y, int width, int height) {
+            Button b = new Button(); b.Text = text; b.Left = x; b.Top = y; b.Width = width; b.Height = height; b.FlatStyle = FlatStyle.Flat; b.FlatAppearance.BorderColor = Color.FromArgb(65, 82, 103); b.BackColor = Color.FromArgb(34, 45, 62); b.ForeColor = Color.FromArgb(238, 243, 249); b.Font = new Font("Segoe UI Semibold", 8, FontStyle.Bold);
+            b.MouseEnter += delegate { b.BackColor = Color.FromArgb(39, 91, 88); b.FlatAppearance.BorderColor = Color.FromArgb(81, 194, 177); };
+            b.MouseLeave += delegate { b.BackColor = Color.FromArgb(34, 45, 62); b.FlatAppearance.BorderColor = Color.FromArgb(65, 82, 103); };
+            b.MouseDown += delegate { b.BackColor = Color.FromArgb(126, 91, 40); b.FlatAppearance.BorderColor = Color.FromArgb(246, 190, 94); };
+            b.MouseUp += delegate { if (b.ClientRectangle.Contains(b.PointToClient(Cursor.Position))) { b.BackColor = Color.FromArgb(39, 91, 88); b.FlatAppearance.BorderColor = Color.FromArgb(81, 194, 177); } };
+            b.Click += delegate {
+                b.BackColor = Color.FromArgb(126, 91, 40); b.FlatAppearance.BorderColor = Color.FromArgb(246, 190, 94); b.FlatAppearance.BorderSize = 2;
+                System.Windows.Forms.Timer pulse = new System.Windows.Forms.Timer(); pulse.Interval = 150;
+                pulse.Tick += delegate { pulse.Stop(); pulse.Dispose(); if (!b.IsDisposed) { bool active = b.ClientRectangle.Contains(b.PointToClient(Cursor.Position)) || b.Focused; b.BackColor = active ? Color.FromArgb(39, 91, 88) : Color.FromArgb(34, 45, 62); b.FlatAppearance.BorderColor = active ? Color.FromArgb(81, 194, 177) : Color.FromArgb(65, 82, 103); b.FlatAppearance.BorderSize = active ? 2 : 1; } };
+                pulse.Start();
+            };
+            parent.Controls.Add(b); return b;
         }
 
         private void ImportVoiceRegistration() {
@@ -383,39 +644,45 @@ namespace MechanicBeaconOverlay {
         public ControlWindow(string logsFolder, string addonFile, string logoFile) {
             Text = "Raid Assist";
             FormBorderStyle = FormBorderStyle.FixedDialog;
+            AutoScaleMode = AutoScaleMode.None;
             MaximizeBox = false;
             MinimizeBox = true;
             StartPosition = FormStartPosition.CenterScreen;
-            Width = Math.Min(740, Screen.PrimaryScreen.WorkingArea.Width - 12);
-            Height = Math.Min(710, Screen.PrimaryScreen.WorkingArea.Height - 12);
+            Width = Math.Min(730, Screen.PrimaryScreen.WorkingArea.Width - 12);
+            Height = Math.Min(820, Screen.PrimaryScreen.WorkingArea.Height - 12);
             AutoScroll = true;
-            AutoScrollMinSize = new Size(710, 782);
-            TopMost = true;
+            AutoScrollMinSize = new Size(680, 846);
+            TopMost = false;
             BackColor = Color.FromArgb(15, 21, 31); ForeColor = Color.FromArgb(231, 237, 245);
             overlay = new AlertOverlay();
             savedNameFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BeerAndPretzelsMechanicOverlay\\character.txt");
             voiceSettingsFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BeerAndPretzelsMechanicOverlay\\voice.txt");
-            Label stripe = new Label(); stripe.Left = 0; stripe.Top = 0; stripe.Width = 710; stripe.Height = 4; stripe.BackColor = Color.FromArgb(81, 194, 177); Controls.Add(stripe);
+            espeakPathFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BeerAndPretzelsMechanicOverlay\\espeak-path.txt");
+            scriptRoot = Path.GetDirectoryName(logoFile) ?? "";
+            piperRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BeerAndPretzelsMechanicOverlay\\Piper");
+            piperModelDirectory = Path.Combine(piperRoot, "voices");
+            piperPythonPathFile = Path.Combine(piperRoot, "piper-python-path.txt");
+            Label stripe = new Label(); stripe.Left = 0; stripe.Top = 0; stripe.Width = 680; stripe.Height = 4; stripe.BackColor = Color.FromArgb(61, 235, 223); Controls.Add(stripe);
             PictureBox logo = new PictureBox(); logo.Left = 20; logo.Top = 15; logo.Width = 54; logo.Height = 54; logo.SizeMode = PictureBoxSizeMode.Zoom; logo.BackColor = Color.Transparent; try { if (File.Exists(logoFile)) logo.Image = Image.FromFile(logoFile); } catch { } Controls.Add(logo);
             Label header = new Label(); header.Text = "Raid Assist"; header.Left = 88; header.Top = 19; header.Width = 350; header.Height = 42; header.Font = new Font("Segoe UI Semibold", 23, FontStyle.Bold); header.ForeColor = Color.FromArgb(246, 190, 94); Controls.Add(header);
             Label badge = new Label(); badge.Text = "RAID TOOLS"; badge.Left = 500; badge.Top = 25; badge.Width = 112; badge.Height = 25; badge.TextAlign = ContentAlignment.MiddleCenter; badge.BackColor = Color.FromArgb(29, 53, 58); badge.ForeColor = Color.FromArgb(122, 218, 196); badge.Font = new Font("Segoe UI", 8, FontStyle.Bold); Controls.Add(badge);
-            Label sub = new Label(); sub.Text = "Voice callouts   /   mechanic alerts   /   fight tracking"; sub.Left = 22; sub.Top = 74; sub.Width = 680; sub.Height = 22; sub.ForeColor = Color.FromArgb(158, 176, 199); sub.Font = new Font("Segoe UI", 10, FontStyle.Regular); Controls.Add(sub);
-            folderBox = AddTextRow("COMBAT LOG FOLDER", logsFolder, 20, 101, 560);
-            Button chooseLogs = AddButton("Browse", 595, 117, 110, 36);
+            Label sub = new Label(); sub.Text = "Voice callouts   /   mechanic alerts   /   fight tracking"; sub.Left = 22; sub.Top = 74; sub.Width = 640; sub.Height = 22; sub.ForeColor = Color.FromArgb(158, 176, 199); sub.Font = new Font("Segoe UI", 10, FontStyle.Regular); Controls.Add(sub);
+            folderBox = AddTextRow("COMBAT LOG FOLDER", logsFolder, 20, 101, 535);
+            Button chooseLogs = AddButton("Browse", 570, 117, 110, 36);
             chooseLogs.Click += delegate { BrowseFolder(folderBox); };
-            addonBox = AddTextRow("MECHANIC DATA", addonFile, 20, 161, 560);
-            Button chooseAddon = AddButton("Browse", 595, 177, 110, 36);
+            addonBox = AddTextRow("MECHANIC DATA", addonFile, 20, 161, 535);
+            Button chooseAddon = AddButton("Browse", 570, 177, 110, 36);
             chooseAddon.Click += delegate { BrowseFile(addonBox); };
             status = new Label();
-            status.Left = 22; status.Top = 220; status.Width = 680; status.Height = 32; status.ForeColor = Color.FromArgb(246, 190, 94); status.Font = new Font("Segoe UI Semibold", 10, FontStyle.Bold);
+            status.Left = 22; status.Top = 220; status.Width = 650; status.Height = 32; status.ForeColor = Color.FromArgb(246, 190, 94); status.Font = new Font("Segoe UI Semibold", 10, FontStyle.Bold);
             status.Text = "Starting watcher... /combatlog must be enabled in WoW.";
             Controls.Add(status);
-            eventStatus = new Label(); eventStatus.Left = 22; eventStatus.Top = 254; eventStatus.Width = 680; eventStatus.Height = 24; eventStatus.ForeColor = Color.FromArgb(126, 198, 193); eventStatus.Font = new Font("Segoe UI", 9, FontStyle.Regular); eventStatus.Text = "Combat events: waiting for a WoW log"; Controls.Add(eventStatus);
-            characterStatus = new Label(); characterStatus.Left = 22; characterStatus.Top = 286; characterStatus.Width = 680; characterStatus.Height = 34; characterStatus.ForeColor = Color.FromArgb(126, 222, 203); characterStatus.Font = new Font("Segoe UI Semibold", 11, FontStyle.Bold); characterStatus.Text = "Character: waiting for your first attack on a hostile mob"; Controls.Add(characterStatus);
-            Label detectionHint = new Label(); detectionHint.Text = "Automatic identity: detected from your own player attack in the live combat log. No name entry needed."; detectionHint.Left = 22; detectionHint.Top = 326; detectionHint.Width = 680; detectionHint.Height = 24; detectionHint.ForeColor = Color.FromArgb(163, 179, 198); detectionHint.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(detectionHint);
-            startButton = AddButton("Stop watching", 20, 366, 155, 42);
+            eventStatus = new Label(); eventStatus.Left = 22; eventStatus.Top = 254; eventStatus.Width = 650; eventStatus.Height = 24; eventStatus.ForeColor = Color.FromArgb(126, 198, 193); eventStatus.Font = new Font("Segoe UI", 9, FontStyle.Regular); eventStatus.Text = "Combat events: waiting for a WoW log"; Controls.Add(eventStatus);
+            characterStatus = new Label(); characterStatus.Left = 22; characterStatus.Top = 286; characterStatus.Width = 650; characterStatus.Height = 34; characterStatus.ForeColor = Color.FromArgb(126, 222, 203); characterStatus.Font = new Font("Segoe UI Semibold", 11, FontStyle.Bold); characterStatus.Text = "Character: waiting for your first attack on a hostile mob"; Controls.Add(characterStatus);
+            Label detectionHint = new Label(); detectionHint.Text = "Automatic identity: detected from your own player attack in the live combat log. No name entry needed."; detectionHint.Left = 22; detectionHint.Top = 326; detectionHint.Width = 650; detectionHint.Height = 24; detectionHint.ForeColor = Color.FromArgb(163, 179, 198); detectionHint.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(detectionHint);
+            startButton = AddButton("Stop watching", 20, 366, 145, 42);
             startButton.Click += delegate { ToggleWatching(); };
-            Button help = AddButton("Logging help", 190, 366, 155, 42);
+            Button help = AddButton("Logging help", 177, 366, 145, 42);
             help.Click += delegate { MessageBox.Show(
                 "START COMBAT LOGGING - STEP BY STEP\r\n\r\n" +
                 "1. Open World of Warcraft and log in to your character.\r\n" +
@@ -430,47 +697,83 @@ namespace MechanicBeaconOverlay {
                 "No name entry is needed. Start this companion, enable logging with /combatlog, then attack a hostile mob once. The companion identifies the source marked as your own player in the live combat log and shows the detected character name on screen. It checks again each time it starts, so it will not reuse another character's saved name as your current identity.\r\n\r\n" +
                 "To stop, type /combatlog again after the fight. If no file appears, confirm Advanced Combat Logging is enabled, run /combatlog, and check that the folder above exists. You can use Browse to select the Logs folder.",
                 "Combat Logging Guide", MessageBoxButtons.OK, MessageBoxIcon.Information); };
-            Button hide = AddButton("Hide alert", 360, 366, 150, 42);
+            Button hide = AddButton("Hide alert", 334, 366, 140, 42);
             hide.Click += delegate { overlay.Hide(); };
-            Button test = AddButton("Test voice + alert", 525, 366, 180, 42);
+            Button test = AddButton("Test voice + alert", 486, 366, 194, 42);
             test.Click += delegate { Alert("Overlay test", "Spread out and watch for the next mechanic."); status.Text = "Voice and overlay test shown."; };
-            Label ocrInfo = new Label(); ocrInfo.Text = "Want screen-based raid tips? Install the optional Tesseract OCR engine."; ocrInfo.Left = 22; ocrInfo.Top = 426; ocrInfo.Width = 500; ocrInfo.Height = 28; ocrInfo.ForeColor = Color.FromArgb(155, 174, 205); ocrInfo.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(ocrInfo);
-            Button ocrInstall = AddButton("Get OCR engine", 535, 419, 170, 38);
+            Label ocrInfo = new Label(); ocrInfo.Text = "Want screen-based raid tips? Install the optional Tesseract OCR engine."; ocrInfo.Left = 22; ocrInfo.Top = 426; ocrInfo.Width = 480; ocrInfo.Height = 28; ocrInfo.ForeColor = Color.FromArgb(155, 174, 205); ocrInfo.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(ocrInfo);
+            Button ocrInstall = AddButton("Get OCR engine", 520, 419, 160, 38);
             ocrInstall.Click += delegate { MessageBox.Show("Tesseract OCR enables screen text recognition for optional raid tips. Download and install the Windows 64-bit build from the UB Mannheim installer page, then restart this companion.\r\n\r\nThis PC currently has Tesseract OCR 5.5.3 installed.", "Optional screen OCR", MessageBoxButtons.OK, MessageBoxIcon.Information); Process.Start(new ProcessStartInfo("https://github.com/UB-Mannheim/tesseract/wiki") { UseShellExecute = true }); };
-            Button viewMechanics = AddButton("View mechanics", 22, 466, 210, 38);
+            Button viewMechanics = AddButton("View mechanics", 20, 466, 190, 38);
             viewMechanics.Click += delegate { ShowMechanics(); };
-            Label listHint = new Label(); listHint.Text = "Browse the boss callouts loaded from the installed add-on data."; listHint.Left = 245; listHint.Top = 474; listHint.Width = 460; listHint.Height = 24; listHint.ForeColor = Color.FromArgb(155, 174, 205); listHint.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(listHint);
-            Button importRaidMods = AddButton("Import DBM / BigWigs", 22, 514, 250, 34);
+            Label listHint = new Label(); listHint.Text = "Browse installed boss callouts and spell notes."; listHint.Left = 225; listHint.Top = 474; listHint.Width = 450; listHint.Height = 24; listHint.ForeColor = Color.FromArgb(155, 174, 205); listHint.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(listHint);
+            Button importRaidMods = AddButton("Import DBM / BigWigs", 20, 514, 230, 34);
             importRaidMods.Click += delegate { ImportRaidHelpers(); };
-            Label importHint = new Label(); importHint.Text = "Reads installed local encounter modules; no web scraping."; importHint.Left = 286; importHint.Top = 519; importHint.Width = 415; importHint.Height = 22; importHint.ForeColor = Color.FromArgb(155, 174, 205); importHint.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(importHint);
-            screenWatch = new CheckBox(); screenWatch.Text = "Screen watch (OCR)   /   read visible mechanic spell names"; screenWatch.Left = 22; screenWatch.Top = 560; screenWatch.Width = 680; screenWatch.Height = 26; screenWatch.ForeColor = Color.FromArgb(179, 202, 218); screenWatch.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(screenWatch);
+            Label importHint = new Label(); importHint.Text = "Scans your installed raid modules."; importHint.Left = 265; importHint.Top = 519; importHint.Width = 410; importHint.Height = 22; importHint.ForeColor = Color.FromArgb(155, 174, 205); importHint.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(importHint);
+            screenWatch = new CheckBox(); screenWatch.Text = "Screen watch (OCR)   /   read visible mechanic spell names"; screenWatch.Left = 22; screenWatch.Top = 560; screenWatch.Width = 650; screenWatch.Height = 26; screenWatch.ForeColor = Color.FromArgb(163, 179, 198); screenWatch.Font = new Font("Segoe UI", 9, FontStyle.Regular); screenWatch.CheckedChanged += delegate { screenWatch.ForeColor = screenWatch.Checked ? Color.FromArgb(122, 218, 196) : Color.FromArgb(163, 179, 198); }; Controls.Add(screenWatch);
             screenTimer = new Timer(); screenTimer.Interval = 2200; screenTimer.Tick += delegate { if (screenWatch.Checked) ScanScreen(); }; screenTimer.Start();
-            personalDebuffWatch = new CheckBox(); personalDebuffWatch.Text = "Speak each debuff applied to my character"; personalDebuffWatch.Left = 22; personalDebuffWatch.Top = 592; personalDebuffWatch.Width = 680; personalDebuffWatch.Height = 26; personalDebuffWatch.Checked = true; personalDebuffWatch.ForeColor = Color.FromArgb(221, 177, 151); personalDebuffWatch.Font = new Font("Segoe UI", 9, FontStyle.Regular); Controls.Add(personalDebuffWatch);
-            autoTypeDispelWatch = new CheckBox(); autoTypeDispelWatch.Text = "Auto-send known dispel requests to chat"; autoTypeDispelWatch.Left = 22; autoTypeDispelWatch.Top = 622; autoTypeDispelWatch.Width = 430; autoTypeDispelWatch.Height = 26; autoTypeDispelWatch.ForeColor = Color.FromArgb(231, 237, 245); Controls.Add(autoTypeDispelWatch);
-            Label dispelChannelLabel = new Label(); dispelChannelLabel.Text = "Chat:"; dispelChannelLabel.Left = 462; dispelChannelLabel.Top = 625; dispelChannelLabel.Width = 36; dispelChannelLabel.Height = 20; dispelChannelLabel.ForeColor = Color.FromArgb(163, 179, 198); Controls.Add(dispelChannelLabel);
-            dispelChannelBox = new ComboBox(); dispelChannelBox.Left = 500; dispelChannelBox.Top = 621; dispelChannelBox.Width = 110; dispelChannelBox.DropDownStyle = ComboBoxStyle.DropDownList; dispelChannelBox.Items.AddRange(new object[] { "Party", "Raid", "Say", "Yell" }); dispelChannelBox.SelectedIndex = 0; Controls.Add(dispelChannelBox);
-            Label dispelHint = new Label(); dispelHint.Text = "Opt-in: sends to the selected channel; requires WoW to be open and takes focus briefly (4-second cooldown)."; dispelHint.Left = 22; dispelHint.Top = 646; dispelHint.Width = 680; dispelHint.Height = 18; dispelHint.ForeColor = Color.FromArgb(140, 158, 180); dispelHint.Font = new Font("Segoe UI", 7.5f); Controls.Add(dispelHint);
-            Label voiceLabel = new Label(); voiceLabel.Text = "Voice:"; voiceLabel.Left = 22; voiceLabel.Top = 672; voiceLabel.Width = 46; voiceLabel.Height = 20; voiceLabel.ForeColor = Color.FromArgb(163, 179, 198); Controls.Add(voiceLabel);
-            voiceBox = new ComboBox(); voiceBox.Left = 70; voiceBox.Top = 668; voiceBox.Width = 300; voiceBox.DropDownStyle = ComboBoxStyle.DropDownList; voiceBox.SelectedIndexChanged += delegate { ApplyVoiceSettings(); SaveVoiceSettings(); }; Controls.Add(voiceBox);
-            Button refreshVoices = AddButton("Refresh voices", 380, 666, 125, 30); refreshVoices.Click += delegate { RefreshVoiceList(); };
-            Button importVoice = AddButton("Import voice (.reg)...", 515, 666, 185, 30); importVoice.Click += delegate { ImportVoiceRegistration(); };
-            Label rateLabel = new Label(); rateLabel.Text = "Rate:"; rateLabel.Left = 22; rateLabel.Top = 706; rateLabel.Width = 40; rateLabel.Height = 20; rateLabel.ForeColor = Color.FromArgb(163, 179, 198); Controls.Add(rateLabel);
-            rateUpDown = new NumericUpDown(); rateUpDown.Left = 65; rateUpDown.Top = 702; rateUpDown.Width = 55; rateUpDown.Minimum = -10; rateUpDown.Maximum = 10; rateUpDown.Value = 0; rateUpDown.ValueChanged += delegate { ApplyVoiceSettings(); SaveVoiceSettings(); }; Controls.Add(rateUpDown);
-            Label volumeLabel = new Label(); volumeLabel.Text = "Volume:"; volumeLabel.Left = 135; volumeLabel.Top = 706; volumeLabel.Width = 55; volumeLabel.Height = 20; volumeLabel.ForeColor = Color.FromArgb(163, 179, 198); Controls.Add(volumeLabel);
-            volumeUpDown = new NumericUpDown(); volumeUpDown.Left = 195; volumeUpDown.Top = 702; volumeUpDown.Width = 60; volumeUpDown.Minimum = 0; volumeUpDown.Maximum = 100; volumeUpDown.Value = 100; volumeUpDown.ValueChanged += delegate { ApplyVoiceSettings(); SaveVoiceSettings(); }; Controls.Add(volumeUpDown);
-            Label voiceHint = new Label(); voiceHint.Text = "Choices come from installed SAPI5 voices. Import brings in a voice package's .reg file."; voiceHint.Left = 265; voiceHint.Top = 706; voiceHint.Width = 435; voiceHint.Height = 18; voiceHint.ForeColor = Color.FromArgb(140, 158, 180); voiceHint.Font = new Font("Segoe UI", 7.5f); Controls.Add(voiceHint);
-            Button fightSummary = AddButton("Fight summary", 22, 736, 210, 38); fightSummary.Click += delegate { ShowFightSummary(); };
-            Button eventFeed = AddButton("Recent events", 245, 736, 210, 38); eventFeed.Click += delegate { ShowEventFeed(); };
+            personalDebuffWatch = new CheckBox(); personalDebuffWatch.Text = "Speak each debuff applied to my character"; personalDebuffWatch.Left = 22; personalDebuffWatch.Top = 592; personalDebuffWatch.Width = 650; personalDebuffWatch.Height = 26; personalDebuffWatch.Checked = true; personalDebuffWatch.ForeColor = Color.FromArgb(122, 218, 196); personalDebuffWatch.Font = new Font("Segoe UI", 9, FontStyle.Regular); personalDebuffWatch.CheckedChanged += delegate { personalDebuffWatch.ForeColor = personalDebuffWatch.Checked ? Color.FromArgb(122, 218, 196) : Color.FromArgb(163, 179, 198); }; Controls.Add(personalDebuffWatch);
+            autoTypeDispelWatch = new CheckBox(); autoTypeDispelWatch.Text = "Auto-send known dispel requests to chat"; autoTypeDispelWatch.Left = 22; autoTypeDispelWatch.Top = 622; autoTypeDispelWatch.Width = 400; autoTypeDispelWatch.Height = 26; autoTypeDispelWatch.ForeColor = Color.FromArgb(163, 179, 198); autoTypeDispelWatch.CheckedChanged += delegate { autoTypeDispelWatch.ForeColor = autoTypeDispelWatch.Checked ? Color.FromArgb(255, 130, 218) : Color.FromArgb(163, 179, 198); }; Controls.Add(autoTypeDispelWatch);
+            Label dispelChannelLabel = new Label(); dispelChannelLabel.Text = "Chat:"; dispelChannelLabel.Left = 438; dispelChannelLabel.Top = 625; dispelChannelLabel.Width = 36; dispelChannelLabel.Height = 20; dispelChannelLabel.ForeColor = Color.FromArgb(163, 179, 198); Controls.Add(dispelChannelLabel);
+            dispelChannelBox = new ComboBox(); dispelChannelBox.Left = 478; dispelChannelBox.Top = 621; dispelChannelBox.Width = 108; dispelChannelBox.DropDownStyle = ComboBoxStyle.DropDownList; dispelChannelBox.Items.AddRange(new object[] { "Party", "Raid", "Guild", "Say", "Yell" }); dispelChannelBox.SelectedIndex = 0; Controls.Add(dispelChannelBox);
+            Button testDispel = AddButton("Test dispel chat", 22, 646, 155, 30);
+            testDispel.Click += delegate { TypeDispelRequest("TEST DISPEL (please ignore)", "Magic"); };
+            Label dispelHint = new Label(); dispelHint.Text = "Sends one real test chat message."; dispelHint.Left = 187; dispelHint.Top = 652; dispelHint.Width = 470; dispelHint.Height = 18; dispelHint.ForeColor = Color.FromArgb(140, 158, 180); dispelHint.Font = new Font("Segoe UI", 8); Controls.Add(dispelHint);
+            GroupBox voiceCard = new GroupBox(); voiceCard.Text = "VOICE & SPEECH  /  PICK YOUR ANNOUNCER"; voiceCard.Left = 14; voiceCard.Top = 674; voiceCard.Width = 666; voiceCard.Height = 118; voiceCard.ForeColor = Color.FromArgb(67, 236, 226); voiceCard.Font = new Font("Segoe UI Semibold", 8, FontStyle.Bold); voiceCard.BackColor = Color.FromArgb(20, 27, 46); Controls.Add(voiceCard);
+            Label voiceLabel = new Label(); voiceLabel.Text = "VOICE"; voiceLabel.Left = 10; voiceLabel.Top = 24; voiceLabel.Width = 42; voiceLabel.Height = 20; voiceLabel.ForeColor = Color.FromArgb(163, 183, 213); voiceLabel.Font = new Font("Segoe UI Semibold", 8, FontStyle.Bold); voiceCard.Controls.Add(voiceLabel);
+            voiceBox = new ComboBox(); voiceBox.Left = 55; voiceBox.Top = 19; voiceBox.Width = 390; voiceBox.Height = 30; voiceBox.DropDownStyle = ComboBoxStyle.DropDownList; voiceBox.MaxDropDownItems = 18; voiceBox.IntegralHeight = false; voiceBox.SelectedIndexChanged += delegate { if (!restoringVoiceSettings) { ApplyVoiceSettings(); SaveVoiceSettings(); } }; voiceBox.GotFocus += delegate { voiceBox.BackColor = Color.FromArgb(34, 53, 75); }; voiceBox.LostFocus += delegate { voiceBox.BackColor = Color.FromArgb(26, 35, 55); }; voiceBox.BackColor = Color.FromArgb(26, 35, 55); voiceBox.ForeColor = Color.FromArgb(239, 245, 255); voiceBox.Font = new Font("Segoe UI", 9, FontStyle.Regular); voiceCard.Controls.Add(voiceBox);
+            Button voiceTools = AddButton("Voice setup...", 455, 18, 190, 31); voiceTools.Click += delegate { ShowVoiceSetup(); }; voiceCard.Controls.Add(voiceTools); voiceTools.Location = new Point(455, 18);
+            Label rateLabel = new Label(); rateLabel.Text = "Rate"; rateLabel.Left = 10; rateLabel.Top = 61; rateLabel.Width = 35; rateLabel.Height = 20; rateLabel.ForeColor = Color.FromArgb(163, 183, 213); voiceCard.Controls.Add(rateLabel);
+            rateUpDown = new NumericUpDown(); rateUpDown.Left = 48; rateUpDown.Top = 56; rateUpDown.Width = 58; rateUpDown.Minimum = -10; rateUpDown.Maximum = 10; rateUpDown.Value = 0; rateUpDown.BackColor = Color.FromArgb(26, 35, 55); rateUpDown.ForeColor = Color.FromArgb(239, 245, 255); rateUpDown.ValueChanged += delegate { if (!restoringVoiceSettings) { ApplyVoiceSettings(); SaveVoiceSettings(); } }; voiceCard.Controls.Add(rateUpDown);
+            Label volumeLabel = new Label(); volumeLabel.Text = "Volume"; volumeLabel.Left = 122; volumeLabel.Top = 61; volumeLabel.Width = 52; volumeLabel.Height = 20; volumeLabel.ForeColor = Color.FromArgb(163, 183, 213); voiceCard.Controls.Add(volumeLabel);
+            volumeUpDown = new NumericUpDown(); volumeUpDown.Left = 178; volumeUpDown.Top = 56; volumeUpDown.Width = 62; volumeUpDown.Minimum = 0; volumeUpDown.Maximum = 100; volumeUpDown.Value = 100; volumeUpDown.BackColor = Color.FromArgb(26, 35, 55); volumeUpDown.ForeColor = Color.FromArgb(239, 245, 255); volumeUpDown.ValueChanged += delegate { if (!restoringVoiceSettings) { ApplyVoiceSettings(); SaveVoiceSettings(); } }; voiceCard.Controls.Add(volumeUpDown);
+            Label voiceHint = new Label(); voiceHint.Text = "SAPI5  /  eSpeak NG  /  Piper neural"; voiceHint.Left = 255; voiceHint.Top = 60; voiceHint.Width = 380; voiceHint.Height = 20; voiceHint.ForeColor = Color.FromArgb(83, 220, 213); voiceHint.Font = new Font("Segoe UI", 8, FontStyle.Regular); voiceCard.Controls.Add(voiceHint);
+            Button fightSummary = AddButton("Fight summary", 20, 806, 195, 38); fightSummary.Click += delegate { ShowFightSummary(); };
+            Button eventFeed = AddButton("Recent events", 238, 806, 195, 38); eventFeed.Click += delegate { ShowEventFeed(); };
+            Button reload = AddButton("Reload changes", 456, 806, 210, 38);
+            reload.Click += delegate {
+                string scriptPath = Path.Combine(scriptRoot, "MechanicBeaconOverlay.ps1");
+                Process replacement = null;
+                try {
+                    SaveVoiceSettings();
+                    ProcessStartInfo psi = new ProcessStartInfo("powershell.exe", "-NoLogo -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File \"" + scriptPath + "\" -SkipUpdate");
+                    psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.WorkingDirectory = scriptRoot;
+                    replacement = Process.Start(psi);
+                    if (replacement == null) throw new InvalidOperationException("Windows did not start the replacement process.");
+                    DateTime deadline = DateTime.UtcNow.AddSeconds(8);
+                    bool ready = false;
+                    while (DateTime.UtcNow < deadline && !replacement.HasExited) {
+                        Application.DoEvents(); replacement.Refresh();
+                        if (replacement.MainWindowHandle != IntPtr.Zero && String.Equals(replacement.MainWindowTitle, "Raid Assist", StringComparison.Ordinal) && replacement.Responding) { ready = true; break; }
+                        System.Threading.Thread.Sleep(100);
+                    }
+                    if (!ready) throw new InvalidOperationException("The new window did not finish opening. This window is staying open so you can keep working.");
+                    Close();
+                } catch (Exception ex) {
+                    try { if (replacement != null && !replacement.HasExited && replacement.MainWindowHandle == IntPtr.Zero) replacement.Kill(); } catch { }
+                    MessageBox.Show(this, "Could not reload the overlay:\r\n" + ex.Message, "Reload failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            };
             timerTick.Interval = 200; timerTick.Tick += delegate { UpdateTimer(); }; timerTick.Start();
             pollTimer = new Timer();
             pollTimer.Interval = 350;
             pollTimer.Tick += delegate { Poll(); };
+            mycosisDispelTimer = new Timer();
+            mycosisDispelTimer.Interval = 4000;
+            mycosisDispelTimer.Tick += delegate {
+                mycosisDispelTimer.Stop();
+                if (pendingMycosisSpell.Length > 0 && !IsDisposed && autoTypeDispelWatch.Checked) {
+                    string queuedSpell = pendingMycosisSpell, queuedType = pendingMycosisType;
+                    pendingMycosisSpell = ""; pendingMycosisType = "";
+                    TypeDispelRequest(queuedSpell, queuedType, true);
+                }
+            };
             notes = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
             LoadDispelTypes(Path.GetDirectoryName(logoFile));
             LoadVoiceSettings();
             bosses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            Shown += delegate { AutoScrollPosition = Point.Empty; ToggleWatching(); };
-            FormClosed += delegate { pollTimer.Stop(); screenTimer.Stop(); overlay.Close(); if (logo.Image != null) logo.Image.Dispose(); };
+            Shown += delegate { AutoScrollPosition = Point.Empty; ToggleWatching(); ImportRaidHelpers(); };
+            FormClosed += delegate { pollTimer.Stop(); screenTimer.Stop(); mycosisDispelTimer.Stop(); overlay.Close(); if (logo.Image != null) logo.Image.Dispose(); };
         }
 
         private TextBox AddTextRow(string label, string value, int x, int y, int width) {
@@ -480,7 +783,16 @@ namespace MechanicBeaconOverlay {
         }
         private Button AddButton(string text, int x, int y, int width, int height) {
             Button b = new Button(); b.Text = text; b.Left = x; b.Top = y; b.Width = width; b.Height = height; b.FlatStyle = FlatStyle.Flat; b.FlatAppearance.BorderColor = Color.FromArgb(65, 82, 103); b.FlatAppearance.MouseOverBackColor = Color.FromArgb(47, 67, 83); b.BackColor = Color.FromArgb(34, 45, 62); b.ForeColor = Color.FromArgb(238, 243, 249); b.Font = new Font("Segoe UI Semibold", 9, FontStyle.Bold);
-            if (text == "Test voice + alert" || text == "Fight summary") { b.BackColor = Color.FromArgb(40, 74, 74); b.FlatAppearance.BorderColor = Color.FromArgb(67, 151, 139); b.FlatAppearance.MouseOverBackColor = Color.FromArgb(51, 91, 88); }
+            if (text == "Test voice + alert" || text == "Fight summary") { b.BackColor = Color.FromArgb(35, 65, 79); b.FlatAppearance.BorderColor = Color.FromArgb(45, 205, 196); b.FlatAppearance.MouseOverBackColor = Color.FromArgb(43, 91, 105); }
+            Color resting = b.BackColor, edge = b.FlatAppearance.BorderColor;
+            b.FlatAppearance.BorderSize = 1;
+            b.MouseEnter += delegate { b.BackColor = Color.FromArgb(34, 82, 99); b.FlatAppearance.BorderColor = Color.FromArgb(61, 235, 223); b.FlatAppearance.BorderSize = 2; };
+            b.MouseLeave += delegate { b.BackColor = resting; b.FlatAppearance.BorderColor = edge; b.FlatAppearance.BorderSize = 1; };
+            b.MouseDown += delegate { b.BackColor = Color.FromArgb(113, 48, 112); b.FlatAppearance.BorderColor = Color.FromArgb(255, 95, 205); };
+            b.MouseUp += delegate { if (b.ClientRectangle.Contains(b.PointToClient(Cursor.Position))) { b.BackColor = Color.FromArgb(34, 82, 99); b.FlatAppearance.BorderColor = Color.FromArgb(61, 235, 223); } };
+            b.Click += delegate { b.BackColor = Color.FromArgb(113, 48, 112); b.FlatAppearance.BorderColor = Color.FromArgb(255, 95, 205); b.FlatAppearance.BorderSize = 2; System.Windows.Forms.Timer pulse = new System.Windows.Forms.Timer(); pulse.Interval = 180; pulse.Tick += delegate { pulse.Stop(); pulse.Dispose(); if (!b.IsDisposed) { bool active = b.ClientRectangle.Contains(b.PointToClient(Cursor.Position)) || b.Focused; b.BackColor = active ? Color.FromArgb(34, 82, 99) : resting; b.FlatAppearance.BorderColor = active ? Color.FromArgb(61, 235, 223) : edge; b.FlatAppearance.BorderSize = active ? 2 : 1; } }; pulse.Start(); };
+            b.GotFocus += delegate { b.FlatAppearance.BorderColor = Color.FromArgb(61, 235, 223); b.FlatAppearance.BorderSize = 2; };
+            b.LostFocus += delegate { b.FlatAppearance.BorderColor = edge; b.FlatAppearance.BorderSize = 1; };
             Controls.Add(b); return b;
         }
         private void BrowseFolder(TextBox box) {
@@ -663,7 +975,16 @@ namespace MechanicBeaconOverlay {
                     Alert("DEBUFF ON YOU: " + spellName, "You have " + spellName + ". Follow the raid assignment and move only as directed.");
                     eventStatus.Text = "Personal debuff : " + spellName + " applied to " + detectedPlayer;
                     string knownDispelType;
-                    if (autoTypeDispelWatch.Checked && dispelTypes.TryGetValue(spellName, out knownDispelType)) TypeDispelRequest(spellName, knownDispelType);
+                    if (autoTypeDispelWatch.Checked) {
+                        if (TryGetDispelType(spellName, out knownDispelType)) {
+                            if (spellName.IndexOf("Mycosis", StringComparison.OrdinalIgnoreCase) >= 0) {
+                                pendingMycosisSpell = spellName; pendingMycosisType = knownDispelType;
+                                mycosisDispelTimer.Stop(); mycosisDispelTimer.Start();
+                                eventStatus.Text = "Mycosis detected; dispel request queued for 4 seconds.";
+                            } else TypeDispelRequest(spellName, knownDispelType);
+                        }
+                        else eventStatus.Text = "Debuff detected but not classified for dispel: " + spellName + " (add it to DispellableDebuffs.tsv)";
+                    }
                 }
             }
             Dictionary<string, string> bossNotes;
@@ -698,7 +1019,7 @@ namespace MechanicBeaconOverlay {
         }
         private void Alert(string title, string note) {
             overlay.ShowCallout(title, note);
-            try { voice.SpeakAsyncCancelAll(); voice.SpeakAsync(note); } catch { }
+            SpeakText(note);
         }
         private void UpdateTimer() {
             if (timerEnds == DateTime.MinValue) return;
@@ -706,7 +1027,7 @@ namespace MechanicBeaconOverlay {
             if (remaining <= 0) { timerEnds = DateTime.MinValue; overlay.ShowCountdown(""); Alert("MECHANIC NOW", timerLabel); return; }
             overlay.ShowCountdown(timerLabel + " in " + Math.Ceiling(remaining).ToString() + "s");
             if (remaining <= 5 && Math.Abs(remaining - Math.Round(remaining)) < 0.12) {
-                try { voice.SpeakAsyncCancelAll(); voice.SpeakAsync(Math.Ceiling(remaining).ToString()); } catch { }
+                SpeakText(Math.Ceiling(remaining).ToString());
             }
         }
         private void ScanScreen() {
@@ -796,25 +1117,37 @@ namespace MechanicBeaconOverlay {
             f.ShowDialog(this);
         }
         private void ImportRaidHelpers() {
-            importedNotes.Clear();
+            if (importingRaidHelpers) return;
             string addons = Path.GetDirectoryName(Path.GetDirectoryName(addonBox.Text.Trim()));
             if (String.IsNullOrWhiteSpace(addons) || !Directory.Exists(addons)) { status.Text = "Could not find the installed WoW AddOns folder."; return; }
-            int imported = 0;
-            foreach (string folder in new string[] { "BigWigs_Forever", "DBM-Raids-Forever" }) {
-                string root = Path.Combine(addons, folder); if (!Directory.Exists(root)) continue;
-                foreach (string file in Directory.GetFiles(root, "*.lua", SearchOption.AllDirectories)) {
-                    string source; try { source = File.ReadAllText(file, Encoding.UTF8); } catch { continue; }
-                    string boss = FindModuleBoss(file, source); if (boss == null) continue;
-                    HashSet<string> ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (Match m in Regex.Matches(source, @"(?im)^\s*(?:\{\s*)?(?<id>\d{4,})(?:\s*,|\s*\})[^\r\n]*--\s*(?<spell>[A-Za-z][A-Za-z '\-]{2,})")) ids.Add(m.Groups["id"].Value);
-                    foreach (Match m in Regex.Matches(source, @"NewSpecialWarning[A-Za-z]+\s*\(\s*(?<id>\d{4,})")) ids.Add(m.Groups["id"].Value);
-                    foreach (string id in ids) {
-                        string key = boss + "|" + id;
-                        if (!importedNotes.ContainsKey(key)) { importedNotes[key] = "Imported " + folder + " mechanic. Follow the matching raid-helper alert for spell " + id + "."; imported++; }
+            importingRaidHelpers = true;
+            status.Text = "Scanning installed DBM / BigWigs raid modules in the background...";
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+                Dictionary<string, string> found = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                int imported = 0;
+                try {
+                    foreach (string folder in new string[] { "BigWigs_Forever", "DBM-Raids-Forever" }) {
+                        string root = Path.Combine(addons, folder); if (!Directory.Exists(root)) continue;
+                        foreach (string file in Directory.GetFiles(root, "*.lua", SearchOption.AllDirectories)) {
+                            string source; try { source = File.ReadAllText(file, Encoding.UTF8); } catch { continue; }
+                            string boss = FindModuleBoss(file, source); if (boss == null) continue;
+                            HashSet<string> ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            foreach (Match m in Regex.Matches(source, @"(?im)^\s*(?:\{\s*)?(?<id>\d{4,})(?:\s*,|\s*\})[^\r\n]*--\s*(?<spell>[A-Za-z][A-Za-z '\-]{2,})")) ids.Add(m.Groups["id"].Value);
+                            foreach (Match m in Regex.Matches(source, @"NewSpecialWarning[A-Za-z]+\s*\(\s*(?<id>\d{4,})")) ids.Add(m.Groups["id"].Value);
+                            foreach (string id in ids) {
+                                string key = boss + "|" + id;
+                                if (!found.ContainsKey(key)) { found[key] = "Imported " + folder + " mechanic. Follow the matching raid-helper alert for spell " + id + "."; imported++; }
+                            }
+                        }
                     }
-                }
-            }
-            status.Text = imported > 0 ? "Imported " + imported + " DBM / BigWigs spell callouts from installed Forever raid modules." : "No readable DBM / BigWigs Forever raid callouts found.";
+                } catch { }
+                if (IsDisposed || !IsHandleCreated) return;
+                try { BeginInvoke((MethodInvoker)delegate {
+                    importedNotes.Clear(); foreach (KeyValuePair<string, string> entry in found) importedNotes[entry.Key] = entry.Value;
+                    importingRaidHelpers = false;
+                    status.Text = imported > 0 ? "Imported " + imported + " DBM / BigWigs spell callouts from installed Forever raid modules." : "No readable DBM / BigWigs Forever raid callouts found.";
+                }); } catch { }
+            });
         }
         private string FindModuleBoss(string file, string source) {
             string haystack = (file + " " + source).ToLowerInvariant();
