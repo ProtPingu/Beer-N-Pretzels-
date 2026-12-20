@@ -20,7 +20,7 @@ The Raid Route Planner remains temporarily disabled. This release adds a separat
 
 Open `/mb plan` to save a cooldown/reminder timeline, assignments, and local notes for each boss. Add one schedule entry per line as `MM:SS | player | cooldown or reminder`, then start it manually or opt into starting that boss plan when the encounter begins. Alerts are local and never cast abilities or send raid chat. Dispel and interrupt assignments are written by the raid leader; the addon does not detect teammates' assignments.
 
-The readiness panel checks the buffs and cooldowns you list for your own character. It also includes the game's standard ready check and a one-player invite button. The floating marker bar applies raid icons to your current target only when clicked; Skull is a quick trash marker. Marks are deliberate clicks; no target is marked automatically.
+The readiness panel checks the buffs and cooldowns you list for your own character. It also includes the game's standard ready check and a one-player invite button. The floating marker bar marks your mouseover enemy or current target when clicked. Press **R** to mark your current target with Skull; this replaces the default turn-right key while the addon is loaded. In Raid Plan → Raid Marker Bar, click a shortcut slot and press a modifier plus key to rebind it; the defaults are Ctrl+Alt+1 through Ctrl+Alt+8. Group permissions may prevent marking.
 
 Enable **combat logging on instance entry** in Raid Plan to use the WoW Forever logging API. It is off by default, never uploads logs, and respects the client's rate limit. The Windows companion can watch the resulting local log and export a fight summary.
 

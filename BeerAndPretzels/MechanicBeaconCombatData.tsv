@@ -1,4 +1,4 @@
-"Boss"	"SpellID"	"Events"	"Action"	"TimerSeconds"
+﻿"Boss"	"SpellID"	"Events"	"Action"	"TimerSeconds"
 "Aggem Thorncurse"	"14900"	"*|SPELL_CAST_START"	"Interrupt the cast now."	""
 "Amethrax"	"1304518"	"*"	""	"27.3"
 "Amethrax"	"1305127"	"*"	""	"27.3"
@@ -242,4 +242,5 @@
 "Ysondre"	"24814"	"*|SPELL_CAST_SUCCESS"	"Dodge the attack now."	"16.0"
 "Ysondre"	"24818"	"*"	""	"19.4"
 "Ysondre"	"24819"	"*"	""	"13.4"
-
+"Darkmaster Gandling"	"17950"	"SPELL_CAST_SUCCESS"	"Shadow Portal cast. Watch for the summoned student and switch to it when it appears."	""
+"Lord Alexei Barov"	"17820"	"SPELL_AURA_APPLIED"	"Veil of Shadow is active. Dispel the curse from its target if assigned."	""
