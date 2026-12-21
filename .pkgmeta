@@ -1,5 +1,8 @@
 package-as: BeerAndPretzels
 
+move-folders:
+  Beer-N-Pretzels-/BeerAndPretzels: BeerAndPretzels
+
 manual-changelog:
   filename: CHANGELOG.md
   markup-type: markdown
