@@ -1,4 +1,4 @@
-## Interface: 16001
+## Interface: 16001, 16002
 ## Title: Beer And Pretzels
 ## Notes: Encounter alerts, dungeon journal loot tables, and roll sessions.
 ## Author: Pingu
