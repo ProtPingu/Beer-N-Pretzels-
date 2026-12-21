@@ -32,4 +32,4 @@ jobs:
           CF_API_KEY: ${{ secrets.CF_API_KEY }}
           GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
         with:
-          args: -g 16001 -m .pkgmeta
+          args: -p 1885112 -m .pkgmeta
