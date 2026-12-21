@@ -1,0 +1,5 @@
+package-as: BeerAndPretzels
+
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
