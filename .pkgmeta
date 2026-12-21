@@ -3,6 +3,11 @@ package-as: BeerAndPretzels
 move-folders:
   BeerAndPretzels/BeerAndPretzels: BeerAndPretzels
 
+ignore:
+  - MechanicBeaconOverlay
+  - previews
+  - README.md
+
 manual-changelog:
   filename: CHANGELOG.md
   markup-type: markdown
