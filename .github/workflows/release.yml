@@ -1,35 +1,92 @@
-name: Release to GitHub & CurseForge
+name: Upload release zip to CurseForge
 
+# Runs only when started by hand. It sends CurseForge the exact zip attached to a GitHub release;
+# it never builds one from the code in this repository.
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "GitHub release to upload, for example 2.56.66"
+        required: true
+        type: string
+      dry_run:
+        description: "Check everything but do not upload"
+        type: boolean
+        default: true
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency: curseforge-upload
 
 jobs:
-  release:
+  upload:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAG: ${{ inputs.tag }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      PROJECT_ID: "1885112"
+      FOREVER_TYPE: "88568"   # CurseForge's id for the WoW Forever game version group
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Read CHANGELOG.md
-        id: changelog
+      - name: Get the release zip and patch notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          if [ -f CHANGELOG.md ]; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
+          set -euo pipefail
+          [[ "$TAG" =~ ^v?[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::'$TAG' is not a version number"; exit 1; }
+          VERSION="${TAG#v}"
+          ZIP="BeerAndPretzels-v${VERSION}-forever.zip"
+          [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" == "false" ]] || { echo "::error::Release $TAG is a draft"; exit 1; }
+          gh release download "$TAG" --pattern "$ZIP"
+          gh release view "$TAG" --json body --jq .body > notes.md
+          [[ -s "$ZIP" ]] || { echo "::error::$ZIP is missing"; exit 1; }
+          [[ -n "$(tr -d '[:space:]' < notes.md)" ]] || { echo "::error::The release has no patch notes"; exit 1; }
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "ZIP=$ZIP" >> "$GITHUB_ENV"
 
-      - name: Package & Publish to CurseForge + GitHub Releases
-        uses: BigWigsMods/packager@v2
+      - name: Check the zip
+        run: |
+          python3 - <<'PY'
+          import os, re, sys, zipfile
+          version = os.environ["VERSION"]
+          z = zipfile.ZipFile(os.environ["ZIP"])
+          def stop(why): sys.exit("::error::" + why)
+          if z.testzip(): stop("The zip is damaged")
+          names = z.namelist()
+          if any(not n.startswith("BeerAndPretzels/") or "\\" in n for n in names):
+              stop("Every file must be inside the BeerAndPretzels root folder")
+          toc = z.read("BeerAndPretzels/BeerAndPretzels.toc").decode("utf-8-sig")
+          found = re.search(r"(?m)^## Version:\s*(\S+)", toc).group(1)
+          if found != version: stop(f"The zip contains version {found}, not {version}")
+          lua = z.read("BeerAndPretzels/MechanicBeacon.lua").decode("utf-8")
+          found = re.search(r'addonData\.version = "([^"]+)"', lua).group(1)
+          if found != version: stop(f"MechanicBeacon.lua says version {found}, not {version}")
+          game = []
+          for n in re.search(r"(?m)^## Interface:\s*([0-9, ]+)", toc).group(1).split(","):
+              n = int(n); game.append(f"{n // 10000}.{n // 100 % 100}.{n % 100}")
+          with open(os.environ["GITHUB_ENV"], "a") as f: f.write("GAME=" + ",".join(game) + "\n")
+          print(f"OK: version {version}, {len(names)} files, one root folder, WoW {', '.join(game)}")
+          PY
+
+      - name: Upload to CurseForge
         env:
           CF_API_KEY: ${{ secrets.CF_API_KEY }}
-          GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          args: -p 1885112 -m .pkgmeta
+        run: |
+          set -euo pipefail
+          SITE="https://wow.curseforge.com"
+          curl -sSf -H "x-api-token: $CF_API_KEY" "$SITE/api/game/wow/versions" -o versions.json
+          jq -e --arg g "$GAME" --argjson t "$FOREVER_TYPE" \
+            '($g | split(",")) as $w | [.[] | select(.gameVersionTypeID == $t and (.name as $n | $w | index($n)))] | if length == ($w | length) then map(.id) else error("CurseForge does not list every game version: " + $g) end' \
+            versions.json > ids.json
+          jq -n --arg name "BeerAndPretzels $VERSION" --rawfile notes notes.md --slurpfile ids ids.json \
+            '{displayName: $name, gameVersions: $ids[0], releaseType: "release", changelog: $notes, changelogType: "markdown"}' > metadata.json
+          jq 'del(.changelog)' metadata.json
+          if [[ "$DRY_RUN" != "false" ]]; then echo "Test run: everything checks out, nothing was uploaded."; exit 0; fi
+          # No automatic retry: a retry after a lost reply could post the same file twice.
+          code=$(curl -sS -w '%{http_code}' -o result.json -H "x-api-token: $CF_API_KEY" \
+            -F "metadata=<metadata.json;type=application/json" -F "file=@$ZIP" "$SITE/api/projects/$PROJECT_ID/upload-file")
+          cat result.json; echo
+          [[ "$code" == "200" ]] && jq -e .id result.json > /dev/null || { echo "::error::CurseForge answered $code"; exit 1; }
+          echo "Uploaded $ZIP to CurseForge as file $(jq .id result.json)"
